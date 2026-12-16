@@ -27,18 +27,19 @@ from PyQt6.QtWidgets import (
     QScrollArea, QTextEdit, QMessageBox, QSystemTrayIcon, QMenu,
     QCheckBox, QDialog, QFormLayout, QDialogButtonBox, QComboBox,
     QTabWidget, QSizePolicy, QGridLayout, QGraphicsDropShadowEffect,
+    QStackedWidget, QProgressBar, QButtonGroup,
 )
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject, QSize, QRectF, QPointF
 from PyQt6.QtGui import (
     QFont, QColor, QPainter, QAction, QPixmap, QIcon,
-    QPen, QBrush, QLinearGradient, QKeySequence, QShortcut,
+    QPen, QBrush, QLinearGradient, QKeySequence, QShortcut, QPolygonF,
 )
 
 # =============================================================================
 #  KONFIGURATION
 # =============================================================================
 
-APP_VERSION = "6.0.3"
+APP_VERSION = "6.0.4"
 APP_EXE_NAME = "VPN_Connect.exe"
 GITHUB_REPO = "JonasHofer01/VPN-Connect"   # owner/repo
 
@@ -1190,24 +1191,25 @@ def _cleanup_old_exe():
 
 
 # =============================================================================
-#  FARBSCHEMA  –  Windows 11 Fluent Design (Dark)
+#  FARBSCHEMA  –  Modern Dark Fluent Design
 # =============================================================================
 
 C = {
-    # Hintergründe (Layering) – tiefer Blauton mit Kontrast
-    "bg":        "#101214",
-    "card":      "#171a1f",
-    "surface":   "#22262d",
-    "surface_h": "#2c323a",
+    # Hintergründe (konsistentes Layering ohne Farbbruch)
+    "bg":        "#0b0f17",
+    "sidebar":   "#101622",
+    "card":      "#151c28",
+    "surface":   "#1c2536",
+    "surface_h": "#243045",
     # Rahmen
-    "border":    "#303640",
-    "border_l":  "#49515d",
+    "border":    "#253145",
+    "border_l":  "#354663",
     # Text
-    "fg":        "#f3f6f8",
-    "dim":       "#a8b0ba",
-    # Akzent (Cyan/Teal)
-    "accent":    "#2dd4bf",
-    "accent_h":  "#5eead4",
+    "fg":        "#f1f5f9",
+    "dim":       "#94a3b8",
+    # Akzent (Cyan/Teal – live umschaltbar)
+    "accent":    "#22d3ee",
+    "accent_h":  "#67e8f9",
     # Semantische Farben
     "green":     "#34d399",
     "red":       "#f87171",
@@ -1215,6 +1217,122 @@ C = {
     "orange":    "#fb923c",
     "cyan":      "#22d3ee",
 }
+
+
+def _hex_rgba(hex_color: str, alpha: float) -> str:
+    c = QColor(hex_color)
+    if not c.isValid():
+        return f"rgba(34, 211, 238, {alpha})"
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha})"
+
+
+def _vec_icon(kind: str, color: str = "", size: int = 18) -> QIcon:
+    """Erstellt gestochen scharfe Vektor-Icons per QPainter (kein Emoji-Fallback)."""
+    col = QColor(color or C["fg"])
+    px = QPixmap(size * 2, size * 2)
+    px.fill(Qt.GlobalColor.transparent)
+    p = QPainter(px)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.scale(2.0, 2.0)
+
+    pen = QPen(col, 1.7)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+
+    s = size
+    cx, cy = s / 2.0, s / 2.0
+
+    if kind == "dashboard":
+        m = s * 0.16
+        w = (s - 2 * m - 2.5) / 2.0
+        p.drawRoundedRect(QRectF(m, m, w, w), 2, 2)
+        p.drawRoundedRect(QRectF(m + w + 2.5, m, w, w), 2, 2)
+        p.drawRoundedRect(QRectF(m, m + w + 2.5, w, w), 2, 2)
+        p.drawRoundedRect(QRectF(m + w + 2.5, m + w + 2.5, w, w), 2, 2)
+    elif kind == "shield":
+        poly = QPolygonF([
+            QPointF(cx, s * 0.12),
+            QPointF(s * 0.82, s * 0.26),
+            QPointF(s * 0.78, s * 0.62),
+            QPointF(cx, s * 0.88),
+            QPointF(s * 0.22, s * 0.62),
+            QPointF(s * 0.18, s * 0.26),
+        ])
+        p.drawPolygon(poly)
+        p.drawLine(QPointF(s * 0.37, cy + 0.5), QPointF(cx - 0.5, s * 0.62))
+        p.drawLine(QPointF(cx - 0.5, s * 0.62), QPointF(s * 0.66, s * 0.40))
+    elif kind == "activity":
+        p.drawPolyline(QPolygonF([
+            QPointF(s * 0.12, cy),
+            QPointF(s * 0.30, cy),
+            QPointF(s * 0.42, s * 0.22),
+            QPointF(s * 0.58, s * 0.78),
+            QPointF(s * 0.70, cy),
+            QPointF(s * 0.88, cy),
+        ]))
+    elif kind == "settings":
+        p.drawEllipse(QPointF(cx, cy), s * 0.16, s * 0.16)
+        p.drawEllipse(QPointF(cx, cy), s * 0.32, s * 0.32)
+        for angle_i in range(4):
+            import math
+            ang = angle_i * math.pi / 2.0
+            dx, dy = math.cos(ang), math.sin(ang)
+            p.drawLine(QPointF(cx + dx * s * 0.32, cy + dy * s * 0.32),
+                       QPointF(cx + dx * s * 0.43, cy + dy * s * 0.43))
+    elif kind == "power":
+        p.drawArc(QRectF(s * 0.20, s * 0.22, s * 0.60, s * 0.60), 52 * 16, 256 * 16)
+        p.drawLine(QPointF(cx, s * 0.14), QPointF(cx, cy))
+    elif kind == "refresh":
+        p.drawArc(QRectF(s * 0.20, s * 0.20, s * 0.60, s * 0.60), 30 * 16, 285 * 16)
+        p.drawLine(QPointF(s * 0.78, s * 0.20), QPointF(s * 0.78, s * 0.38))
+        p.drawLine(QPointF(s * 0.78, s * 0.38), QPointF(s * 0.60, s * 0.38))
+    elif kind == "server":
+        p.drawRoundedRect(QRectF(s * 0.16, s * 0.20, s * 0.68, s * 0.25), 2.5, 2.5)
+        p.drawRoundedRect(QRectF(s * 0.16, s * 0.55, s * 0.68, s * 0.25), 2.5, 2.5)
+        p.drawPoint(QPointF(s * 0.28, s * 0.325))
+        p.drawPoint(QPointF(s * 0.28, s * 0.675))
+    elif kind == "monitor":
+        p.drawRoundedRect(QRectF(s * 0.14, s * 0.20, s * 0.72, s * 0.46), 2.5, 2.5)
+        p.drawLine(QPointF(cx, s * 0.66), QPointF(cx, s * 0.80))
+        p.drawLine(QPointF(s * 0.34, s * 0.80), QPointF(s * 0.66, s * 0.80))
+    elif kind == "clock":
+        p.drawEllipse(QPointF(cx, cy), s * 0.34, s * 0.34)
+        p.drawLine(QPointF(cx, cy), QPointF(cx, s * 0.30))
+        p.drawLine(QPointF(cx, cy), QPointF(s * 0.66, cy + 1.5))
+    elif kind == "palette":
+        p.drawEllipse(QPointF(cx, cy), s * 0.34, s * 0.34)
+        p.setBrush(QBrush(col))
+        p.drawEllipse(QPointF(cx - 2.5, cy - 2), 1.4, 1.4)
+        p.drawEllipse(QPointF(cx + 2.5, cy - 2), 1.4, 1.4)
+        p.drawEllipse(QPointF(cx, cy + 2.5), 1.4, 1.4)
+    elif kind == "download":
+        p.drawLine(QPointF(cx, s * 0.16), QPointF(cx, s * 0.64))
+        p.drawLine(QPointF(cx, s * 0.64), QPointF(s * 0.32, s * 0.46))
+        p.drawLine(QPointF(cx, s * 0.64), QPointF(s * 0.68, s * 0.46))
+        p.drawLine(QPointF(s * 0.22, s * 0.80), QPointF(s * 0.78, s * 0.80))
+    elif kind == "search":
+        p.drawEllipse(QPointF(s * 0.43, s * 0.43), s * 0.24, s * 0.24)
+        p.drawLine(QPointF(s * 0.60, s * 0.60), QPointF(s * 0.82, s * 0.82))
+    elif kind == "external":
+        p.drawRoundedRect(QRectF(s * 0.18, s * 0.28, s * 0.54, s * 0.54), 2, 2)
+        p.drawLine(QPointF(s * 0.52, s * 0.48), QPointF(s * 0.82, s * 0.18))
+        p.drawLine(QPointF(s * 0.62, s * 0.18), QPointF(s * 0.82, s * 0.18))
+        p.drawLine(QPointF(s * 0.82, s * 0.18), QPointF(s * 0.82, s * 0.38))
+    elif kind == "trash":
+        p.drawLine(QPointF(s * 0.22, s * 0.28), QPointF(s * 0.78, s * 0.28))
+        p.drawLine(QPointF(s * 0.38, s * 0.20), QPointF(s * 0.62, s * 0.20))
+        p.drawRoundedRect(QRectF(s * 0.28, s * 0.28, s * 0.44, s * 0.54), 2, 2)
+    elif kind == "sliders":
+        p.drawLine(QPointF(s * 0.16, s * 0.32), QPointF(s * 0.84, s * 0.32))
+        p.drawLine(QPointF(s * 0.16, s * 0.68), QPointF(s * 0.84, s * 0.68))
+        p.setBrush(QBrush(col))
+        p.drawEllipse(QPointF(s * 0.36, s * 0.32), 2.4, 2.4)
+        p.drawEllipse(QPointF(s * 0.64, s * 0.68), 2.4, 2.4)
+
+    p.end()
+    return QIcon(px)
 
 
 _APP_ICON_CACHE: Optional[QIcon] = None
@@ -1318,226 +1436,219 @@ def _apply_accent_color(hex_code: str) -> None:
 def get_global_qss():
     return f"""
 QMainWindow {{
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 #0b1222, stop:0.5 #0f172a, stop:1 #0b1a33);
+    background-color: {C['bg']};
 }}
 QWidget {{
     color: {C['fg']};
-    font-family: 'Segoe UI Variable Text', 'Segoe UI';
+    font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
     font-size: 10pt;
     background-color: transparent;
 }}
 QScrollArea {{
-    background-color: {C['bg']};
+    background-color: transparent;
     border: none;
 }}
-/* Scrollbar – Win11-Stil: schmal, transparent */
+/* Scrollbar – modern & schmal */
 QScrollBar:vertical {{
     background: transparent;
-    width: 10px;
-    margin: 2px;
+    width: 8px;
+    margin: 4px 2px;
     border: none;
 }}
 QScrollBar::handle:vertical {{
-    background: rgba(255,255,255,0.18);
-    min-height: 30px;
-    border-radius: 5px;
+    background: rgba(148, 163, 184, 0.25);
+    min-height: 28px;
+    border-radius: 4px;
 }}
 QScrollBar::handle:vertical:hover {{
-    background: rgba(255,255,255,0.32);
+    background: rgba(148, 163, 184, 0.45);
 }}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     height: 0px;
+    background: transparent;
 }}
 QLabel {{
     background: transparent;
 }}
 #settingsScroll QLabel {{
-    color: #c8d6e5;
+    color: {C['fg']};
     font-size: 9.5pt;
 }}
 /* Eingabefelder */
 QLineEdit {{
-    background-color: #253248;
+    background-color: {C['surface']};
     color: {C['fg']};
-    border: 2px solid #2f3f55;
-    border-radius: 4px;
-    padding: 8px 12px;
+    border: 1px solid {C['border']};
+    border-radius: 7px;
+    padding: 7px 12px;
     selection-background-color: {C['accent']};
     selection-color: #000000;
 }}
 QLineEdit:hover {{
-    border: 2px solid {C['border_l']};
+    border: 1px solid {C['border_l']};
     background-color: {C['surface_h']};
 }}
 QLineEdit:focus {{
-    border: 2px solid {C['accent']};
+    border: 1px solid {C['accent']};
     background-color: {C['surface_h']};
 }}
 QLineEdit::placeholder {{
-    color: #7891ab;
+    color: {C['dim']};
 }}
 /* ComboBox */
 QComboBox {{
-    background-color: #253248;
+    background-color: {C['surface']};
     color: {C['fg']};
-    border: 2px solid #2f3f55;
-    border-radius: 4px;
-    padding: 8px 12px;
-    min-width: 6em;
+    border: 1px solid {C['border']};
+    border-radius: 7px;
+    padding: 7px 12px;
+    min-width: 7em;
 }}
 QComboBox:hover {{
-    border: 2px solid {C['border_l']};
+    border: 1px solid {C['border_l']};
+    background-color: {C['surface_h']};
 }}
 QComboBox:focus {{
-    border: 2px solid {C['accent']};
+    border: 1px solid {C['accent']};
 }}
 QComboBox::drop-down {{
     subcontrol-origin: padding;
     subcontrol-position: top right;
-    width: 15px;
+    width: 22px;
     border-left-width: 0px;
 }}
 QComboBox QAbstractItemView {{
     background-color: {C['card']};
     color: {C['fg']};
-    selection-background-color: {C['accent']};
-    selection-color: #000000;
-    border: 1px solid {C['border']};
+    selection-background-color: {_hex_rgba(C['accent'], 0.25)};
+    selection-color: {C['fg']};
+    border: 1px solid {C['border_l']};
+    border-radius: 6px;
+    padding: 4px;
 }}
 /* ToolTip */
 QToolTip {{
     background-color: {C['card']};
     color: {C['fg']};
-    border: 1px solid {C['border']};
-    padding: 5px;
-    border-radius: 4px;
+    border: 1px solid {C['border_l']};
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: 9pt;
 }}
 /* Listen */
 QListWidget {{
-    background-color: {C['surface']};
+    background-color: {C['bg']};
     color: {C['fg']};
     border: 1px solid {C['border']};
-    border-radius: 4px;
-    padding: 2px;
+    border-radius: 8px;
+    padding: 4px;
     outline: none;
 }}
 QListWidget::item {{
-    padding: 6px 10px;
-    border-radius: 3px;
+    padding: 8px 12px;
+    margin: 2px 0;
+    border-radius: 6px;
+    border: 1px solid transparent;
 }}
 QListWidget::item:selected {{
-    background-color: rgba(34,211,238,0.20);
+    background-color: {_hex_rgba(C['accent'], 0.16)};
     color: {C['fg']};
-    border-left: 2px solid {C['accent']};
+    border: 1px solid {_hex_rgba(C['accent'], 0.45)};
 }}
 QListWidget::item:hover:!selected {{
-    background-color: rgba(255,255,255,0.06);
+    background-color: {C['surface']};
 }}
-/* Log-Textfeld */
+/* Log- & Mehrzeilen-Textfelder */
 QTextEdit {{
-    background-color: {C['card']};
+    background-color: {C['bg']};
     color: {C['dim']};
     border: 1px solid {C['border']};
-    border-radius: 4px;
-    padding: 6px;
-    font-family: 'Cascadia Code', 'Consolas';
+    border-radius: 8px;
+    padding: 10px;
+    font-family: 'Cascadia Code', 'Consolas', monospace;
     font-size: 9pt;
     selection-background-color: {C['accent']};
     selection-color: #000000;
 }}
-/* Schaltflächen (Basis – wird meist durch _make_btn überschrieben) */
+QTextEdit:focus {{
+    border: 1px solid {C['accent']};
+}}
+/* ProgressBar */
+QProgressBar {{
+    background-color: {C['surface']};
+    border: 1px solid {C['border']};
+    border-radius: 5px;
+    height: 8px;
+    text-align: center;
+    color: transparent;
+}}
+QProgressBar::chunk {{
+    background-color: {C['accent']};
+    border-radius: 4px;
+}}
+/* Schaltflächen (Basis) */
 QPushButton {{
     border: 1px solid {C['border']};
     border-radius: 7px;
-    padding: 8px 16px;
-    min-height: 34px;
+    padding: 7px 14px;
+    min-height: 30px;
     font-size: 9pt;
-    font-family: 'Segoe UI Variable Text', 'Segoe UI';
+    font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
     font-weight: 600;
     background-color: {C['surface']};
     color: {C['fg']};
 }}
+QPushButton:hover {{
+    background-color: {C['surface_h']};
+    border: 1px solid {C['border_l']};
+}}
 QPushButton:disabled {{
     background-color: {C['surface']};
-    color: rgba(255,255,255,0.36);
+    color: rgba(148, 163, 184, 0.38);
     border: 1px solid {C['border']};
 }}
-/* Checkboxen – Win11-Stil */
+/* Checkboxen */
 QCheckBox {{
     color: {C['fg']};
-    font-size: 9pt;
+    font-size: 9.5pt;
     spacing: 8px;
 }}
 QCheckBox::indicator {{
     width: 18px;
     height: 18px;
-    border-radius: 3px;
+    border-radius: 4px;
     border: 1px solid {C['border_l']};
-    background: transparent;
+    background: {C['surface']};
 }}
 QCheckBox::indicator:hover {{
     border: 1px solid {C['accent']};
-    background: rgba(96,205,255,0.08);
 }}
 QCheckBox::indicator:checked {{
     background-color: {C['accent']};
     border: 1px solid {C['accent']};
-    image: none;
-}}
-QCheckBox::indicator:checked:hover {{
-    background-color: {C['accent_h']};
-    border: 1px solid {C['accent_h']};
-}}
-/* Tabs */
-QTabWidget::pane {{
-    border: 1px solid {C['border']};
-    border-radius: 8px;
-    top: -1px;
-    background: {C['bg']};
-}}
-QTabBar::tab {{
-    background: {C['surface']};
-    color: {C['fg']};
-    padding: 8px 14px;
-    border: 1px solid {C['border']};
-    border-bottom: 0px;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-    margin-right: 2px;
-}}
-QTabBar::tab:selected {{
-    background: {C['card']};
-    border: 1px solid {C['border_l']};
-    border-bottom: 1px solid {C['card']};
-}}
-QTabBar::tab:hover {{
-    color: {C['accent']};
 }}
 /* Dialoge */
-QDialog {{
-    background-color: {C['card']};
-}}
-QMessageBox {{
+QDialog, QMessageBox {{
     background-color: {C['card']};
 }}
 QDialogButtonBox QPushButton {{
-    min-width: 80px;
+    min-width: 88px;
 }}
 /* Menü (Tray) */
 QMenu {{
     background-color: {C['card']};
-    border: 1px solid {C['border']};
+    border: 1px solid {C['border_l']};
     border-radius: 8px;
-    padding: 4px;
+    padding: 5px;
 }}
 QMenu::item {{
     padding: 6px 16px;
-    border-radius: 4px;
+    border-radius: 5px;
     color: {C['fg']};
 }}
 QMenu::item:selected {{
-    background-color: rgba(255,255,255,0.08);
+    background-color: {_hex_rgba(C['accent'], 0.18)};
 }}
 QMenu::separator {{
     height: 1px;
@@ -1562,6 +1673,7 @@ class AppSignals(QObject):
     logged_in_signal = pyqtSignal()
     update_available_signal = pyqtSignal(dict)
     update_progress_signal = pyqtSignal(str)
+    update_progress_pct_signal = pyqtSignal(int)
     update_failed_signal = pyqtSignal()
     apply_update_signal = pyqtSignal(str)
     update_ready_to_exit_signal = pyqtSignal()
@@ -1586,49 +1698,139 @@ class AppSignals(QObject):
 # =============================================================================
 
 class DotWidget(QWidget):
-    """Kleiner farbiger Punkt."""
-    def __init__(self, color: str = C["red"], size: int = 12, parent=None):
+    """Status-Indikator mit optionalem sanftem Puls-Halo."""
+    def __init__(self, color: str = C["red"], size: int = 12,
+                 pulsing: bool = False, parent=None):
         super().__init__(parent)
         self._color = color
         self._size = size
-        self.setFixedSize(size, size)
+        self._pulsing = pulsing
+        self._phase = 0.0
+        pad = 6
+        self.setFixedSize(size + pad, size + pad)
+        self._pulse_timer = QTimer(self)
+        self._pulse_timer.setInterval(55)
+        self._pulse_timer.timeout.connect(self._tick_pulse)
+        if pulsing:
+            self._pulse_timer.start()
+
+    def _tick_pulse(self):
+        self._phase = (self._phase + 0.14) % (2.0 * 3.14159265)
+        self.update()
+
+    def set_pulsing(self, enabled: bool):
+        if self._pulsing == enabled:
+            return
+        self._pulsing = enabled
+        if enabled:
+            self._pulse_timer.start()
+        else:
+            self._pulse_timer.stop()
+        self.update()
 
     def set_color(self, color: str):
         self._color = color
         self.update()
 
     def paintEvent(self, event):
+        import math
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setBrush(QColor(self._color))
+        c = QColor(self._color)
+        cx, cy = self.width() / 2.0, self.height() / 2.0
+        r = self._size / 2.0
+
+        if self._pulsing:
+            wave = (math.sin(self._phase) + 1.0) / 2.0
+            halo_r = r + 1.2 + wave * 2.6
+            halo_col = QColor(c)
+            halo_col.setAlpha(int(95 * (1.0 - wave * 0.65)))
+            p.setBrush(halo_col)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
+
+        p.setBrush(c)
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(1, 1, self._size - 2, self._size - 2)
+        p.drawEllipse(QPointF(cx, cy), r, r)
         p.end()
 
 
-def _make_btn(text: str, bg: str, fg: str, hover: str,
-              parent=None) -> QPushButton:
-    """Erstellt einen Win11-Fluent-styled Button."""
-    btn = QPushButton(text, parent)
-    # Rahmen-Farbe ableiten
+class ToggleSwitch(QCheckBox):
+    """Moderner Toggle-Switch als QCheckBox-Drop-In (kompatibel mit isChecked/setChecked)."""
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumHeight(26)
+
+    def sizeHint(self) -> QSize:
+        fm = self.fontMetrics()
+        tw = fm.horizontalAdvance(self.text()) if self.text() else 0
+        return QSize(42 + (10 + tw if tw else 0), max(26, fm.height() + 8))
+
+    def hitButton(self, pos) -> bool:
+        return self.rect().contains(pos)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        track_w, track_h = 38.0, 20.0
+        y = (self.height() - track_h) / 2.0
+        checked = self.isChecked()
+        hovered = self.underMouse()
+
+        if not self.isEnabled():
+            track_col = QColor(C["surface"])
+            thumb_col = QColor(C["dim"])
+            border_col = QColor(C["border"])
+        elif checked:
+            track_col = QColor(C["accent_h"] if hovered else C["accent"])
+            thumb_col = QColor("#081018")
+            border_col = track_col
+        else:
+            track_col = QColor(C["surface_h"] if hovered else C["surface"])
+            thumb_col = QColor("#e2e8f0" if hovered else C["dim"])
+            border_col = QColor(C["border_l"])
+
+        p.setPen(QPen(border_col, 1.0))
+        p.setBrush(track_col)
+        p.drawRoundedRect(QRectF(1.0, y, track_w, track_h), track_h / 2.0, track_h / 2.0)
+
+        knob_d = 14.0
+        knob_x = (1.0 + track_w - knob_d - 3.0) if checked else 4.0
+        knob_y = y + (track_h - knob_d) / 2.0
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(thumb_col)
+        p.drawEllipse(QRectF(knob_x, knob_y, knob_d, knob_d))
+
+        if self.text():
+            p.setPen(QColor(C["fg"] if self.isEnabled() else C["dim"]))
+            text_rect = QRectF(track_w + 12.0, 0, self.width() - (track_w + 12.0), self.height())
+            p.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
+
+        p.end()
+
+
+def _style_btn(btn: QPushButton, bg: str, fg: str, hover: str) -> None:
     is_accent = bg in (C["accent"], C["accent_h"])
-    is_danger  = bg in (C["red"],)
+    is_danger = bg in (C["red"],)
     if is_accent:
         border_col = C["accent_h"]
-        pressed_bg = "rgba(96,205,255,0.65)"
+        pressed_bg = _hex_rgba(C["accent"], 0.72)
     elif is_danger:
-        border_col = "#FF8C8C"
-        pressed_bg = "rgba(255,107,107,0.55)"
+        border_col = "#fca5a5"
+        pressed_bg = "rgba(248, 113, 113, 0.72)"
     else:
         border_col = C["border_l"]
-        pressed_bg = "rgba(255,255,255,0.04)"
+        pressed_bg = _hex_rgba(C["fg"], 0.08)
     btn.setStyleSheet(f"""
         QPushButton {{
             background-color: {bg};
             color: {fg};
             border: 1px solid {border_col};
-            border-radius: 4px;
-            padding: 6px 16px;
+            border-radius: 7px;
+            padding: 6px 15px;
+            min-height: 20px;
             font-weight: 600;
             font-size: 9pt;
         }}
@@ -1641,10 +1843,22 @@ def _make_btn(text: str, bg: str, fg: str, hover: str,
         }}
         QPushButton:disabled {{
             background-color: {C['surface']};
-            color: rgba(255,255,255,0.36);
+            color: rgba(148, 163, 184, 0.36);
             border: 1px solid {C['border']};
         }}
     """)
+
+
+def _make_btn(text: str, bg: str, fg: str, hover: str,
+              parent=None, icon_kind: str = "") -> QPushButton:
+    """Erstellt einen modern gestylten Button mit optionalem Vektor-Icon."""
+    btn = QPushButton(text, parent)
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    if icon_kind:
+        btn.setIcon(_vec_icon(icon_kind, fg, 15))
+        btn.setIconSize(QSize(15, 15))
+    btn._btn_role = "accent" if bg in (C["accent"], C["accent_h"]) else ("danger" if bg == C["red"] else "custom")
+    _style_btn(btn, bg, fg, hover)
     return btn
 
 
@@ -1671,14 +1885,14 @@ class VPNApp(QMainWindow):
         super().__init__()
         self.setWindowIcon(get_app_icon())
         self.setWindowTitle(f"VPN Connect  v{APP_VERSION}")
-        self.setMinimumSize(880, 560)
-        self.resize(940, 640)
+        self.setMinimumSize(940, 620)
+        self.resize(1080, 720)
         self.setToolTip(
-            "Tastaturkuerzel:\n"
+            "Tastaturkürzel:\n"
             "  Strg+K   Verbinden\n"
             "  Strg+D   Trennen\n"
-            "  Strg+L   Log ein/aus\n"
-            "  Strg+H   Verlauf ein/aus"
+            "  Strg+L   Aktivität & Logs\n"
+            "  Strg+H   Verbindungshistorie"
         )
         
         _apply_dark_titlebar(self)
@@ -1688,12 +1902,15 @@ class VPNApp(QMainWindow):
         self.vpn_connected = False
         self.upsnap: Optional[UpSnapClient] = None
         self._device_widgets: List[QWidget] = []
-        self._log_visible = False
         self._update_info: Optional[dict] = None
-        self._history_visible = False
         self._session_start_time: float = 0
         self._favorites: List[str] = []        # device IDs
         self._last_devices: List[dict] = []    # Cache für sofortiges UI Rebuild/Resort
+        self._device_filter_mode: str = "all"  # "all" | "online" | "fav"
+        self._log_entries: List[str] = []      # Roh-Log-Einträge für Live-Filterung
+        self._log_filter_errors_only: bool = False
+        self._status_color: str = C["red"]
+        self._status_text: str = "Getrennt"
         self.accent_color_pref = C["accent"]   # Initialer Akzentfarben-Wert
         self._rdp_users: dict = {}             # device_name -> username
         self._rdp_passwords: dict = {}         # device_name -> password (base64)
@@ -1799,6 +2016,7 @@ class VPNApp(QMainWindow):
         self.sig.logged_in_signal.connect(self._on_logged_in)
         self.sig.update_available_signal.connect(self._show_update_btn)
         self.sig.update_progress_signal.connect(lambda txt: self.btn_update.setText(txt))
+        self.sig.update_progress_pct_signal.connect(self._on_update_progress_pct)
         self.sig.update_failed_signal.connect(self._on_update_failed)
         self.sig.apply_update_signal.connect(self._apply_update)
         self.sig.update_ready_to_exit_signal.connect(self._exit_for_update)
@@ -1820,325 +2038,478 @@ class VPNApp(QMainWindow):
 
     # ── Layout ─────────────────────────────────────────────────────────────
 
+    def _card_qss(self, radius: int = 12, bg: str = "", border: str = "") -> str:
+        return f"""
+            QFrame {{
+                background-color: {bg or C['card']};
+                border: 1px solid {border or C['border']};
+                border-radius: {radius}px;
+            }}
+        """
+
+    @staticmethod
+    def _add_shadow(widget: QWidget, blur: int = 18, alpha: int = 90, offset_y: int = 4):
+        eff = QGraphicsDropShadowEffect(widget)
+        eff.setBlurRadius(blur)
+        eff.setColor(QColor(0, 0, 0, alpha))
+        eff.setOffset(0, offset_y)
+        widget.setGraphicsEffect(eff)
+
     def _build_ui(self):
-        # Zentrales Widget mit Scroll-Bereich
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.setCentralWidget(scroll)
+        root = QWidget()
+        root.setObjectName("rootShell")
+        root.setStyleSheet(f"QWidget#rootShell {{ background-color: {C['bg']}; }}")
+        self.setCentralWidget(root)
 
-        outer = QWidget()
-        outer.setStyleSheet(f"background-color: {C['bg']};")
-        scroll.setWidget(outer)
-        main_layout = QVBoxLayout(outer)
-        main_layout.setContentsMargins(12, 12, 12, 12)
-        main_layout.setSpacing(4)
+        shell_layout = QHBoxLayout(root)
+        shell_layout.setContentsMargins(0, 0, 0, 0)
+        shell_layout.setSpacing(0)
 
-        # ── Header ──
-        hdr = QHBoxLayout()
-        hdr.setContentsMargins(0, 0, 0, 4)
-
-        title = QLabel("VPN Connect")
-        title.setFont(QFont("Segoe UI Variable Display", 18, QFont.Weight.DemiBold))
-        title.setStyleSheet(f"color: {C['fg']}; letter-spacing: 0px;")
-        hdr.addWidget(title)
-
-        subtitle = QLabel("WireGuard · UpSnap · RDP")
-        subtitle.setStyleSheet(f"color: {C['dim']}; font-size: 9pt; letter-spacing: 0px;")
-        hdr.addWidget(subtitle)
-        hdr.setSpacing(10)
-        hdr.addStretch()
-
-        main_layout.addLayout(hdr)
-
-        # Tabs
-        tabs = QTabWidget()
-        self.tabs = tabs
-        tabs.setStyleSheet(f"""
-            QTabWidget::pane {{
-                border: 1px solid {C['border']};
-                border-radius: 8px;
-                background: {C['bg']};
-            }}
-            QTabBar::tab {{
-                background: {C['surface']};
-                color: {C['dim']};
-                padding: 10px 20px;
-                border: 1px solid {C['border']};
-                border-bottom: 0px;
-                border-top-left-radius: 8px;
-                border-top-right-radius: 8px;
-                margin-right: 4px;
-                font-weight: 600;
-            }}
-            QTabBar::tab:selected {{
-                background: {C['card']};
-                color: {C['accent']};
-                border: 1px solid {C['border_l']};
-                border-bottom: 2px solid {C['accent']};
-            }}
-            QTabBar::tab:hover:!selected {{
-                color: {C['fg']};
-                background: {C['surface_h']};
+        # ═══════════════════════════════════════════════════════════════════
+        #  SIDEBAR (Navigation & Schnellsteuerung)
+        # ═══════════════════════════════════════════════════════════════════
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("sidebar")
+        self.sidebar.setFixedWidth(226)
+        self.sidebar.setStyleSheet(f"""
+            QFrame#sidebar {{
+                background-color: {C['sidebar']};
+                border-right: 1px solid {C['border']};
             }}
         """)
-        main_layout.addWidget(tabs)
+        sb_vbox = QVBoxLayout(self.sidebar)
+        sb_vbox.setContentsMargins(14, 18, 14, 16)
+        sb_vbox.setSpacing(6)
 
-        # Startseite
-        main_tab = QWidget()
-        main_tab_layout = QVBoxLayout(main_tab)
-        main_tab_layout.setContentsMargins(12, 10, 12, 12)
-        main_tab_layout.setSpacing(10)
+        # Brand Header
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(10)
+        logo_lbl = QLabel()
+        logo_lbl.setPixmap(get_app_icon().pixmap(34, 34))
+        logo_lbl.setFixedSize(34, 34)
+        brand_row.addWidget(logo_lbl)
 
-        home_topbar = QHBoxLayout()
-        home_topbar.setContentsMargins(0, 0, 0, 0)
-        home_topbar.setSpacing(10)
+        brand_txt = QVBoxLayout()
+        brand_txt.setSpacing(1)
+        brand_title = QLabel("VPN Connect")
+        brand_title.setFont(QFont("Segoe UI Variable Display", 12, QFont.Weight.Bold))
+        brand_title.setStyleSheet(f"color: {C['fg']};")
+        brand_ver = QLabel(f"v{APP_VERSION} · WireGuard & WoL")
+        brand_ver.setStyleSheet(f"color: {C['dim']}; font-size: 8pt;")
+        brand_txt.addWidget(brand_title)
+        brand_txt.addWidget(brand_ver)
+        brand_row.addLayout(brand_txt)
+        brand_row.addStretch()
+        sb_vbox.addLayout(brand_row)
 
-        home_title_box = QVBoxLayout()
-        home_title_box.setSpacing(1)
-        home_title = QLabel("Startseite")
-        home_title.setFont(QFont("Segoe UI Variable Text", 15, QFont.Weight.DemiBold))
-        home_title.setStyleSheet(f"color: {C['fg']};")
-        home_subtitle = QLabel("Module per Drag & Drop anordnen")
-        home_subtitle.setStyleSheet(f"color: {C['dim']}; font-size: 9pt;")
-        home_title_box.addWidget(home_title)
-        home_title_box.addWidget(home_subtitle)
-        home_topbar.addLayout(home_title_box)
-        home_topbar.addStretch()
+        sb_vbox.addSpacing(14)
 
-        main_tab_layout.addLayout(home_topbar)
+        nav_lbl = QLabel("NAVIGATION")
+        nav_lbl.setStyleSheet(
+            f"color: {C['dim']}; font-size: 7.5pt; font-weight: 700; "
+            f"letter-spacing: 0.9px; padding-left: 8px; margin-bottom: 2px;"
+        )
+        sb_vbox.addWidget(nav_lbl)
 
-        self.home_summary_row = QHBoxLayout()
-        self.home_summary_row.setContentsMargins(0, 0, 0, 0)
-        self.home_summary_row.setSpacing(10)
+        self.nav_buttons: List[Tuple[QPushButton, str, str]] = []
+        nav_specs = [
+            ("Übersicht", "dashboard"),
+            ("Aktivität & Logs", "activity"),
+            ("Einstellungen", "settings"),
+        ]
+        for idx, (label, icon_kind) in enumerate(nav_specs):
+            btn = QPushButton(f"  {label}")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setIconSize(QSize(17, 17))
+            btn.clicked.connect(lambda checked, i=idx: self._switch_page(i))
+            self.nav_buttons.append((btn, label, icon_kind))
+            sb_vbox.addWidget(btn)
 
-        self.home_status_card = self._build_home_summary_card("VPN", "Getrennt", "Bereit für die nächste Verbindung")
-        self.home_perf_card = self._build_home_summary_card("Performance", "Ping --", "Noch keine aktive Verbindung")
-        self.home_upsnap_card = self._build_home_summary_card("UpSnap", "Nicht angemeldet", "Anmelden im Einstellungen-Tab")
+        sb_vbox.addStretch()
 
-        self.home_summary_row.addWidget(self.home_status_card)
-        self.home_summary_row.addWidget(self.home_perf_card)
-        self.home_summary_row.addWidget(self.home_upsnap_card)
-        main_tab_layout.addLayout(self.home_summary_row)
+        # Optionaler Update-Hinweis in der Sidebar
+        self.sidebar_update_btn = QPushButton("Update verfügbar")
+        self.sidebar_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sidebar_update_btn.setIcon(_vec_icon("download", "#061014", 15))
+        self.sidebar_update_btn.setIconSize(QSize(15, 15))
+        self.sidebar_update_btn.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {C['green']};
+                color: #061014;
+                border: none;
+                border-radius: 8px;
+                padding: 8px 10px;
+                font-size: 8.5pt;
+                font-weight: 700;
+                text-align: left;
+            }}
+            QPushButton:hover {{ background-color: #6ee7b7; }}
+        """)
+        self.sidebar_update_btn.clicked.connect(self._jump_to_updates)
+        self.sidebar_update_btn.hide()
+        sb_vbox.addWidget(self.sidebar_update_btn)
+
+        # Sidebar Quick-Status Karte
+        self.sidebar_status_card = QFrame()
+        self.sidebar_status_card.setObjectName("sidebarStatusCard")
+        self.sidebar_status_card.setStyleSheet(f"""
+            QFrame#sidebarStatusCard {{
+                background-color: {C['card']};
+                border: 1px solid {C['border']};
+                border-radius: 10px;
+            }}
+        """)
+        sc_layout = QVBoxLayout(self.sidebar_status_card)
+        sc_layout.setContentsMargins(12, 12, 12, 12)
+        sc_layout.setSpacing(6)
+
+        sc_top = QHBoxLayout()
+        sc_top.setSpacing(6)
+        self.sidebar_dot = DotWidget(C["red"], size=9)
+        sc_top.addWidget(self.sidebar_dot)
+        self.sidebar_status_lbl = QLabel("Getrennt")
+        self.sidebar_status_lbl.setStyleSheet(f"color: {C['red']}; font-weight: 700; font-size: 9.5pt;")
+        sc_top.addWidget(self.sidebar_status_lbl)
+        sc_top.addStretch()
+        self.sidebar_duration_lbl = QLabel("")
+        self.sidebar_duration_lbl.setFont(QFont("Cascadia Code", 8))
+        self.sidebar_duration_lbl.setStyleSheet(f"color: {C['dim']};")
+        sc_top.addWidget(self.sidebar_duration_lbl)
+        sc_layout.addLayout(sc_top)
+
+        self.sidebar_tunnel_lbl = QLabel("Kein Tunnel aktiv")
+        self.sidebar_tunnel_lbl.setStyleSheet(f"color: {C['dim']}; font-size: 8.5pt;")
+        self.sidebar_tunnel_lbl.setWordWrap(True)
+        sc_layout.addWidget(self.sidebar_tunnel_lbl)
+
+        self.sidebar_quick_btn = _make_btn("Verbinden", C["accent"], "#061014", C["accent_h"], icon_kind="power")
+        self.sidebar_quick_btn.clicked.connect(self._tray_toggle_vpn)
+        sc_layout.addWidget(self.sidebar_quick_btn)
+
+        sb_vbox.addWidget(self.sidebar_status_card)
+        shell_layout.addWidget(self.sidebar)
+
+        # ═══════════════════════════════════════════════════════════════════
+        #  HAUPTBEREICH (Stacked Pages)
+        # ═══════════════════════════════════════════════════════════════════
+        self.nav_stack = QStackedWidget()
+        self.nav_stack.setStyleSheet(f"background-color: {C['bg']};")
+        shell_layout.addWidget(self.nav_stack, 1)
+
+        # ───────────────────────────────────────────────────────────────────
+        #  SEITE 0: DASHBOARD (Übersicht)
+        # ───────────────────────────────────────────────────────────────────
+        dash_scroll = QScrollArea()
+        dash_scroll.setWidgetResizable(True)
+        dash_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        dash_page = QWidget()
+        dash_page.setStyleSheet(f"background-color: {C['bg']};")
+        dash_scroll.setWidget(dash_page)
+
+        dash_layout = QVBoxLayout(dash_page)
+        dash_layout.setContentsMargins(22, 18, 22, 22)
+        dash_layout.setSpacing(14)
+
+        dash_hdr = QHBoxLayout()
+        dash_title_box = QVBoxLayout()
+        dash_title_box.setSpacing(2)
+        dash_title = QLabel("Übersicht")
+        dash_title.setFont(QFont("Segoe UI Variable Display", 17, QFont.Weight.DemiBold))
+        dash_title.setStyleSheet(f"color: {C['fg']};")
+        dash_sub = QLabel("WireGuard-Tunnel steuern, Server überwachen und Geräte wecken")
+        dash_sub.setStyleSheet(f"color: {C['dim']}; font-size: 9pt;")
+        dash_title_box.addWidget(dash_title)
+        dash_title_box.addWidget(dash_sub)
+        dash_hdr.addLayout(dash_title_box)
+        dash_hdr.addStretch()
+
+        self.btn_dash_customize = _make_btn("Ansicht anpassen", C["surface"], C["fg"], C["surface_h"], icon_kind="sliders")
+        self.btn_dash_customize.setToolTip("Dashboard-Module ein-/ausblenden und neu anordnen")
+        self.btn_dash_customize.clicked.connect(self._show_home_customize_dialog)
+        dash_hdr.addWidget(self.btn_dash_customize)
+        dash_layout.addLayout(dash_hdr)
 
         self.home_modules_container = QWidget()
         self.home_modules_container.setObjectName("homeModulesContainer")
         self.home_modules_container.setStyleSheet("background: transparent; border: none;")
         self.home_modules_layout = QVBoxLayout(self.home_modules_container)
         self.home_modules_layout.setContentsMargins(0, 0, 0, 0)
-        self.home_modules_layout.setSpacing(10)
-        main_tab_layout.addWidget(self.home_modules_container)
+        self.home_modules_layout.setSpacing(14)
+        dash_layout.addWidget(self.home_modules_container)
 
-        # ── Verbindungs-Status-Bar ──
-        status_bar = QFrame()
-        status_bar.setStyleSheet(f"""
-            QFrame {{
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        # ── Modul 1: Hero Verbindungs-Card ──
+        hero_card = QFrame()
+        hero_card.setObjectName("heroCard")
+        hero_card.setStyleSheet(f"""
+            QFrame#heroCard {{
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
                     stop:0 {C['card']}, stop:1 {C['surface']});
                 border: 1px solid {C['border']};
-                border-radius: 8px;
+                border-radius: 12px;
             }}
         """)
-        shadow_sb = QGraphicsDropShadowEffect(self)
-        shadow_sb.setBlurRadius(15)
-        shadow_sb.setColor(QColor(0, 0, 0, 100))
-        shadow_sb.setOffset(0, 4)
-        status_bar.setGraphicsEffect(shadow_sb)
-        status_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        status_bar.setFixedHeight(40)
-        sb_layout = QHBoxLayout(status_bar)
-        sb_layout.setContentsMargins(14, 0, 14, 0)
-        sb_layout.setSpacing(10)
+        self._add_shadow(hero_card, blur=20, alpha=100, offset_y=5)
+        self.hero_card = hero_card
+        hero_vbox = QVBoxLayout(hero_card)
+        hero_vbox.setContentsMargins(18, 16, 18, 14)
+        hero_vbox.setSpacing(12)
 
-        # Status-Dot + Label
-        self.status_dot = DotWidget(C["red"], size=10)
-        sb_layout.addWidget(self.status_dot)
+        hero_top = QHBoxLayout()
+        hero_top.setSpacing(12)
+
+        self.status_dot = DotWidget(C["red"], size=13)
+        hero_top.addWidget(self.status_dot)
+
+        hero_status_txt = QVBoxLayout()
+        hero_status_txt.setSpacing(2)
         self.status_label = QLabel("Getrennt")
-        self.status_label.setFont(QFont("Segoe UI Variable Text", 10, QFont.Weight.DemiBold))
+        self.status_label.setFont(QFont("Segoe UI Variable Display", 13, QFont.Weight.Bold))
         self.status_label.setStyleSheet(f"color: {C['red']};")
-        sb_layout.addWidget(self.status_label)
+        self.hero_sub_label = QLabel("Bereit — Wähle ein WireGuard-Profil zum Verbinden")
+        self.hero_sub_label.setStyleSheet(f"color: {C['dim']}; font-size: 9pt;")
+        hero_status_txt.addWidget(self.status_label)
+        hero_status_txt.addWidget(self.hero_sub_label)
+        hero_top.addLayout(hero_status_txt, 1)
 
-        # Separator
-        sep_v1 = QFrame()
-        sep_v1.setFixedWidth(1)
-        sep_v1.setFixedHeight(20)
-        sep_v1.setStyleSheet(f"background: {C['border_l']}; border: none;")
-        sb_layout.addWidget(sep_v1)
+        hero_actions = QHBoxLayout()
+        hero_actions.setSpacing(8)
+        self.btn_connect = _make_btn("Verbinden", C["accent"], "#061014", C["accent_h"], icon_kind="power")
+        self.btn_connect.clicked.connect(self._on_connect)
+        hero_actions.addWidget(self.btn_connect)
 
-        # Duration
-        self.duration_label = QLabel("")
-        self.duration_label.setFont(QFont("Cascadia Code", 9))
-        self.duration_label.setStyleSheet(f"color: {C['dim']};")
-        self.duration_label.hide()
-        sb_layout.addWidget(self.duration_label)
+        self.btn_disconnect = _make_btn("Trennen", C["red"], "#ffffff", "#fca5a5")
+        self.btn_disconnect.clicked.connect(self._on_disconnect)
+        self.btn_disconnect.setEnabled(False)
+        hero_actions.addWidget(self.btn_disconnect)
 
-        # Ping
-        self.ping_label = QLabel("")
-        self.ping_label.setFont(QFont("Cascadia Code", 9))
-        self.ping_label.setStyleSheet(f"color: {C['dim']};")
-        self.ping_label.hide()
-        sb_layout.addWidget(self.ping_label)
+        self.btn_cancel = _make_btn("Abbrechen", C["surface"], C["fg"], C["surface_h"])
+        self.btn_cancel.clicked.connect(self._on_cancel)
+        self.btn_cancel.hide()
+        hero_actions.addWidget(self.btn_cancel)
 
-        # VPN-IP
-        self.vpn_ip_label = QLabel("")
-        self.vpn_ip_label.setFont(QFont("Cascadia Code", 9))
-        self.vpn_ip_label.setStyleSheet(f"color: {C['accent']};")
-        self.vpn_ip_label.setToolTip("VPN-Tunnel IP-Adresse")
-        self.vpn_ip_label.hide()
-        sb_layout.addWidget(self.vpn_ip_label)
+        self.btn_browser = _make_btn("Web-UI", C["surface"], C["fg"], C["surface_h"], icon_kind="external")
+        self.btn_browser.setToolTip("UpSnap Web-Oberfläche im Browser öffnen")
+        self.btn_browser.clicked.connect(self._on_open_browser)
+        self.btn_browser.setEnabled(False)
+        hero_actions.addWidget(self.btn_browser)
 
-        # Transfer
-        self.transfer_label = QLabel("")
-        self.transfer_label.setFont(QFont("Cascadia Code", 9))
-        self.transfer_label.setStyleSheet(f"color: {C['dim']};")
-        self.transfer_label.setToolTip("VPN Datentransfer")
-        self.transfer_label.hide()
-        sb_layout.addWidget(self.transfer_label)
+        hero_top.addLayout(hero_actions)
+        hero_vbox.addLayout(hero_top)
 
-        sb_layout.addStretch()
+        # Telemetrie-Chips
+        metrics_row = QHBoxLayout()
+        metrics_row.setSpacing(10)
 
-        self.status_module = status_bar
+        def _make_metric_chip(title_txt: str, init_val: str) -> Tuple[QFrame, QLabel]:
+            chip = QFrame()
+            chip.setObjectName("metricChip")
+            chip.setStyleSheet(f"""
+                QFrame#metricChip {{
+                    background-color: {C['bg']};
+                    border: 1px solid {C['border']};
+                    border-radius: 8px;
+                }}
+            """)
+            cl = QVBoxLayout(chip)
+            cl.setContentsMargins(12, 8, 12, 8)
+            cl.setSpacing(2)
+            t = QLabel(title_txt)
+            t.setStyleSheet(f"color: {C['dim']}; font-size: 7.5pt; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;")
+            v = QLabel(init_val)
+            v.setFont(QFont("Cascadia Code", 9.5, QFont.Weight.DemiBold))
+            v.setStyleSheet(f"color: {C['dim']};")
+            cl.addWidget(t)
+            cl.addWidget(v)
+            return chip, v
 
-        # ── WireGuard ──
+        chip_dur, self.duration_label = _make_metric_chip("Laufzeit", "--:--:--")
+        chip_ping, self.ping_label = _make_metric_chip("Latenz", "-- ms")
+        chip_ip, self.vpn_ip_label = _make_metric_chip("Tunnel-IP (Klick = Kopieren)", "—")
+        chip_ip.setCursor(Qt.CursorShape.PointingHandCursor)
+        chip_ip.mousePressEvent = lambda ev: self._copy_vpn_ip()
+        chip_tx, self.transfer_label = _make_metric_chip("Datentransfer", "↓ 0 B  ↑ 0 B")
+
+        for ch in (chip_dur, chip_ping, chip_ip, chip_tx):
+            metrics_row.addWidget(ch, 1)
+        hero_vbox.addLayout(metrics_row)
+
+        self.status_module = hero_card
+
+        # ── Modul 2: WireGuard Tunnel ──
         wg_card = QFrame()
+        wg_card.setObjectName("wgCard")
         wg_card.setStyleSheet(f"""
-            QFrame {{
+            QFrame#wgCard {{
                 background-color: {C['card']};
                 border: 1px solid {C['border']};
-                border-radius: 8px;
+                border-radius: 12px;
             }}
         """)
-        shadow_wg = QGraphicsDropShadowEffect(self)
-        shadow_wg.setBlurRadius(20)
-        shadow_wg.setColor(QColor(0, 0, 0, 120))
-        shadow_wg.setOffset(0, 6)
-        wg_card.setGraphicsEffect(shadow_wg)
-        wg_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._add_shadow(wg_card, blur=18, alpha=85, offset_y=4)
         wg_layout = QVBoxLayout(wg_card)
-        wg_layout.setContentsMargins(12, 8, 12, 8)
-        wg_layout.setSpacing(6)
+        wg_layout.setContentsMargins(16, 14, 16, 14)
+        wg_layout.setSpacing(10)
 
-        # Titel-Zeile mit Label
         wg_hdr = QHBoxLayout()
-        wg_hdr.setSpacing(6)
-        wg_title = QLabel("WireGuard")
-        wg_title.setFont(QFont("Segoe UI Variable Text", 9, QFont.Weight.DemiBold))
-        wg_title.setStyleSheet(f"color: {C['dim']}; letter-spacing: 0.3px;")
+        wg_hdr.setSpacing(8)
+        wg_icon = QLabel()
+        wg_icon.setPixmap(_vec_icon("shield", C["accent"], 18).pixmap(18, 18))
+        wg_hdr.addWidget(wg_icon)
+        wg_title = QLabel("WireGuard Profile")
+        wg_title.setFont(QFont("Segoe UI Variable Text", 11, QFont.Weight.DemiBold))
+        wg_title.setStyleSheet(f"color: {C['fg']};")
         wg_hdr.addWidget(wg_title)
+
+        self.vpn_count_badge = QLabel("0 Profile")
+        self.vpn_count_badge.setStyleSheet(
+            f"background-color: {C['surface']}; color: {C['dim']}; "
+            f"border: 1px solid {C['border']}; border-radius: 10px; "
+            f"padding: 2px 8px; font-size: 8pt; font-weight: 600;"
+        )
+        wg_hdr.addWidget(self.vpn_count_badge)
         wg_hdr.addStretch()
+
+        self.entry_wg_search = QLineEdit()
+        self.entry_wg_search.setPlaceholderText("Profil filtern...")
+        self.entry_wg_search.setFixedWidth(175)
+        self.entry_wg_search.setClearButtonEnabled(True)
+        self.entry_wg_search.textChanged.connect(self._filter_configs)
+        wg_hdr.addWidget(self.entry_wg_search)
+
+        btn_reload_cfg = _make_btn("Neu einlesen", C["surface"], C["fg"], C["surface_h"], icon_kind="refresh")
+        btn_reload_cfg.setToolTip("WireGuard-Konfigurationen neu scannen")
+        btn_reload_cfg.clicked.connect(self._load_configs)
+        wg_hdr.addWidget(btn_reload_cfg)
+
         wg_layout.addLayout(wg_hdr)
 
         self.config_listbox = QListWidget()
+        self.config_listbox.setMinimumHeight(110)
+        self.config_listbox.setMaximumHeight(185)
         self.config_listbox.itemDoubleClicked.connect(
             lambda: self._on_connect() if not self.vpn_connected else None)
         self.config_listbox.currentRowChanged.connect(lambda: self._schedule_save())
         wg_layout.addWidget(self.config_listbox)
 
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(6)
-        btn_row.setContentsMargins(0, 2, 0, 0)
-
-        self.btn_connect = _make_btn("Verbinden", C["accent"], "#000000", C["accent_h"])
-        self.btn_connect.clicked.connect(self._on_connect)
-        btn_row.addWidget(self.btn_connect)
-
-        self.btn_disconnect = _make_btn("Trennen", C["red"], "#ffffff", "#FF8C8C")
-        self.btn_disconnect.clicked.connect(self._on_disconnect)
-        self.btn_disconnect.setEnabled(False)
-        btn_row.addWidget(self.btn_disconnect)
-
-        self.btn_cancel = _make_btn("Abbrechen", C["surface"], C["fg"], C["surface_h"])
-        self.btn_cancel.clicked.connect(self._on_cancel)
-        self.btn_cancel.hide()
-        btn_row.addWidget(self.btn_cancel)
-
-        self.btn_browser = _make_btn("Browser", C["surface"], C["fg"], C["surface_h"])
-        self.btn_browser.clicked.connect(self._on_open_browser)
-        self.btn_browser.setEnabled(False)
-        btn_row.addWidget(self.btn_browser)
-
-        btn_row.addStretch()
-        wg_layout.addLayout(btn_row)
-
         self.vpn_module = wg_card
 
-        # ── UpSnap / Wake on LAN ──
+        # ── Modul 3: UpSnap / Wake on LAN ──
         snap_card = QFrame()
+        snap_card.setObjectName("snapCard")
         snap_card.setStyleSheet(f"""
-            QFrame {{
+            QFrame#snapCard {{
                 background-color: {C['card']};
                 border: 1px solid {C['border']};
-                border-radius: 8px;
+                border-radius: 12px;
             }}
         """)
-        shadow_snap = QGraphicsDropShadowEffect(self)
-        shadow_snap.setBlurRadius(20)
-        shadow_snap.setColor(QColor(0, 0, 0, 120))
-        shadow_snap.setOffset(0, 6)
-        snap_card.setGraphicsEffect(shadow_snap)
+        self._add_shadow(snap_card, blur=18, alpha=85, offset_y=4)
         snap_layout = QVBoxLayout(snap_card)
-        snap_layout.setContentsMargins(12, 8, 12, 10)
-        snap_layout.setSpacing(6)
+        snap_layout.setContentsMargins(16, 14, 16, 14)
+        snap_layout.setSpacing(10)
 
-        # UpSnap Titel + Info
-        snap_hdr = QHBoxLayout()
-        snap_hdr.setSpacing(8)
-        snap_title = QLabel("UpSnap  \u00b7  Wake on LAN")
-        snap_title.setFont(QFont("Segoe UI Variable Text", 9, QFont.Weight.DemiBold))
-        snap_title.setStyleSheet(f"color: {C['dim']}; letter-spacing: 0.3px;")
-        snap_hdr.addWidget(snap_title)
-        snap_hdr.addStretch()
-        self.device_info_label = QLabel("")
-        self.device_info_label.setStyleSheet(f"color: {C['dim']}; font-size: 8pt;")
-        self.device_info_label.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.device_info_label.hide()
-        snap_hdr.addWidget(self.device_info_label)
-        snap_layout.addLayout(snap_hdr)
-
-        # Login-Daten bleiben intern erhalten; Eingabe passiert im Popup.
+        # Versteckte Legacy-Inputs (Login läuft über Popup)
         self.entry_user = QLineEdit(self)
         self.entry_user.hide()
         self.entry_pass = QLineEdit(self)
         self.entry_pass.setEchoMode(QLineEdit.EchoMode.Password)
         self.entry_pass.hide()
 
-        auth_bar = QFrame()
-        auth_bar.setObjectName("upsnapAuthBar")
-        auth_bar.setStyleSheet(f"""
-            QFrame#upsnapAuthBar {{
+        snap_hdr = QHBoxLayout()
+        snap_hdr.setSpacing(8)
+        snap_icon = QLabel()
+        snap_icon.setPixmap(_vec_icon("server", C["accent"], 18).pixmap(18, 18))
+        snap_hdr.addWidget(snap_icon)
+        snap_title = QLabel("UpSnap · Netzwerkgeräte")
+        snap_title.setFont(QFont("Segoe UI Variable Text", 11, QFont.Weight.DemiBold))
+        snap_title.setStyleSheet(f"color: {C['fg']};")
+        snap_hdr.addWidget(snap_title)
+
+        self.upsnap_target_chip = QPushButton("Kein Server")
+        self.upsnap_target_chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.upsnap_target_chip.setToolTip("Klicken, um Server-IP/Port in den Einstellungen zu bearbeiten")
+        self.upsnap_target_chip.setStyleSheet(f"""
+            QPushButton {{
                 background-color: {C['surface']};
+                color: {C['dim']};
                 border: 1px solid {C['border']};
-                border-radius: 8px;
+                border-radius: 10px;
+                padding: 2px 10px;
+                min-height: 18px;
+                font-size: 8pt;
+                font-weight: 600;
             }}
+            QPushButton:hover {{ border: 1px solid {C['accent']}; color: {C['fg']}; }}
         """)
-        auth_layout = QHBoxLayout(auth_bar)
-        auth_layout.setContentsMargins(12, 8, 10, 8)
-        auth_layout.setSpacing(10)
+        self.upsnap_target_chip.clicked.connect(lambda: self._switch_page(2, settings_tab=0))
+        snap_hdr.addWidget(self.upsnap_target_chip)
+
+        snap_hdr.addStretch()
 
         self.upsnap_auth_label = QLabel("Nicht angemeldet")
-        self.upsnap_auth_label.setStyleSheet(f"color: {C['dim']}; font-size: 9pt; font-weight: 600;")
-        auth_layout.addWidget(self.upsnap_auth_label)
-        auth_layout.addStretch()
+        self.upsnap_auth_label.setStyleSheet(
+            f"background-color: {C['surface']}; color: {C['dim']}; "
+            f"border: 1px solid {C['border']}; border-radius: 10px; "
+            f"padding: 3px 10px; font-size: 8pt; font-weight: 600;"
+        )
+        snap_hdr.addWidget(self.upsnap_auth_label)
 
-        self.btn_login = _make_btn("Anmelden", C["accent"], "#000000", C["accent_h"])
-        self.btn_login.setToolTip("UpSnap Login als Popup öffnen")
+        self.btn_refresh_devices = _make_btn("", C["surface"], C["fg"], C["surface_h"], icon_kind="refresh")
+        self.btn_refresh_devices.setToolTip("Geräteliste manuell aktualisieren")
+        self.btn_refresh_devices.setFixedWidth(34)
+        self.btn_refresh_devices.clicked.connect(self._manual_refresh_devices)
+        self.btn_refresh_devices.hide()
+        snap_hdr.addWidget(self.btn_refresh_devices)
+
+        self.btn_login = _make_btn("Anmelden", C["accent"], "#061014", C["accent_h"])
+        self.btn_login.setToolTip("UpSnap Login öffnen / Abmelden")
         self.btn_login.clicked.connect(lambda checked=False: self._on_upsnap_login(show_dialog=True))
-        auth_layout.addWidget(self.btn_login)
+        snap_hdr.addWidget(self.btn_login)
+        snap_layout.addLayout(snap_hdr)
 
-        snap_layout.addWidget(auth_bar)
+        # Filter-Zeile für Geräte
+        self.upsnap_filter_bar = QWidget()
+        fb_layout = QHBoxLayout(self.upsnap_filter_bar)
+        fb_layout.setContentsMargins(0, 0, 0, 0)
+        fb_layout.setSpacing(8)
 
-        # Separator
-        sep = QFrame()
-        sep.setFixedHeight(1)
-        sep.setStyleSheet(f"background-color: {C['border']}; border: none;")
-        snap_layout.addWidget(sep)
+        self.entry_device_search = QLineEdit()
+        self.entry_device_search.setPlaceholderText("Gerät oder IP suchen...")
+        self.entry_device_search.setClearButtonEnabled(True)
+        self.entry_device_search.setMaximumWidth(230)
+        self.entry_device_search.textChanged.connect(self._apply_device_filter)
+        fb_layout.addWidget(self.entry_device_search)
+
+        self._dev_filter_btns: List[Tuple[QPushButton, str]] = []
+        for lbl_txt, mode in [("Alle", "all"), ("Online", "online"), ("Favoriten", "fav")]:
+            fbtn = QPushButton(lbl_txt)
+            fbtn.setCheckable(True)
+            fbtn.setChecked(mode == "all")
+            fbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            fbtn.clicked.connect(lambda checked, m=mode: self._set_device_filter(m))
+            self._dev_filter_btns.append((fbtn, mode))
+            fb_layout.addWidget(fbtn)
+        self._style_device_filter_pills()
+
+        fb_layout.addStretch()
+        self.device_info_label = QLabel("")
+        self.device_info_label.setStyleSheet(f"color: {C['dim']}; font-size: 8.5pt;")
+        self.device_info_label.hide()
+        fb_layout.addWidget(self.device_info_label)
+
+        self.upsnap_filter_bar.hide()
+        snap_layout.addWidget(self.upsnap_filter_bar)
+
+        snap_layout.addWidget(self._hline())
 
         # Device-Bereich
         self.device_frame = QVBoxLayout()
-        self.device_frame.setSpacing(4)
-        self.upsnap_hint = QLabel("Anmelden, um Ger\u00e4te anzuzeigen")
-        self.upsnap_hint.setStyleSheet(f"color: {C['dim']}; font-size: 9pt; padding: 4px 0;")
+        self.device_frame.setSpacing(6)
+        self.upsnap_hint = QLabel("Melde dich bei UpSnap an, um Geräte per Wake-on-LAN zu wecken oder via RDP zu steuern.")
+        self.upsnap_hint.setStyleSheet(f"color: {C['dim']}; font-size: 9pt; padding: 14px 8px;")
         self.upsnap_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.upsnap_hint.setWordWrap(True)
         self.device_frame.addWidget(self.upsnap_hint)
         snap_layout.addLayout(self.device_frame)
 
@@ -2149,277 +2520,425 @@ class VPNApp(QMainWindow):
             "upsnap": self.upsnap_module,
         }
         self._home_module_titles = {
-            "status": "Verbindungsstatus",
-            "vpn": "WireGuard",
-            "upsnap": "UpSnap / Wake on LAN",
+            "status": "Verbindungs-Übersicht",
+            "vpn": "WireGuard Profile",
+            "upsnap": "UpSnap · Netzwerkgeräte",
         }
         self._apply_home_modules()
-        main_tab_layout.addStretch()
+        dash_layout.addStretch()
+        self.nav_stack.addWidget(dash_scroll)
 
-        # Einstellungen-Tab
-        settings_scroll = QScrollArea()
-        settings_scroll.setObjectName("settingsScroll")
-        settings_scroll.setWidgetResizable(True)
-        settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        settings_content = QWidget()
-        settings_content.setStyleSheet(f"background-color: {C['bg']};")
-        settings_scroll.setWidget(settings_content)
-        settings_layout = QVBoxLayout(settings_content)
-        settings_layout.setContentsMargins(12, 12, 12, 12)
-        settings_layout.setSpacing(16)
+        # ───────────────────────────────────────────────────────────────────
+        #  SEITE 1: AKTIVITÄT & LOGS
+        # ───────────────────────────────────────────────────────────────────
+        act_page = QWidget()
+        act_page.setStyleSheet(f"background-color: {C['bg']};")
+        act_layout = QVBoxLayout(act_page)
+        act_layout.setContentsMargins(22, 18, 22, 22)
+        act_layout.setSpacing(14)
 
-        # Styles für Checkboxen
-        chk_qss = f"""
-            QCheckBox {{ color: {C['dim']}; font-size: 9pt; spacing: 8px; }}
-            QCheckBox::indicator {{
-                width: 16px; height: 16px; border-radius: 3px;
-                border: 1px solid {C['border_l']}; background: transparent;
+        act_hdr = QHBoxLayout()
+        act_tbox = QVBoxLayout()
+        act_tbox.setSpacing(2)
+        act_title = QLabel("Aktivität & Protokolle")
+        act_title.setFont(QFont("Segoe UI Variable Display", 17, QFont.Weight.DemiBold))
+        act_title.setStyleSheet(f"color: {C['fg']};")
+        act_sub = QLabel("Verlauf vergangener VPN-Sitzungen und Echtzeit-Diagnose")
+        act_sub.setStyleSheet(f"color: {C['dim']}; font-size: 9pt;")
+        act_tbox.addWidget(act_title)
+        act_tbox.addWidget(act_sub)
+        act_hdr.addLayout(act_tbox)
+        act_hdr.addStretch()
+
+        btn_export_top = _make_btn("Support-ZIP exportieren", C["surface"], C["fg"], C["surface_h"], icon_kind="download")
+        btn_export_top.clicked.connect(self._export_support)
+        act_hdr.addWidget(btn_export_top)
+        act_layout.addLayout(act_hdr)
+
+        # Historien-Card
+        hist_card = QFrame()
+        hist_card.setObjectName("histCard")
+        hist_card.setStyleSheet(f"QFrame#histCard {{ background-color: {C['card']}; border: 1px solid {C['border']}; border-radius: 12px; }}")
+        self._add_shadow(hist_card, blur=16, alpha=75, offset_y=3)
+        hist_vbox = QVBoxLayout(hist_card)
+        hist_vbox.setContentsMargins(16, 12, 16, 12)
+        hist_vbox.setSpacing(8)
+
+        hist_top = QHBoxLayout()
+        hist_lbl = QLabel("Verbindungshistorie")
+        hist_lbl.setFont(QFont("Segoe UI Variable Text", 10.5, QFont.Weight.DemiBold))
+        hist_top.addWidget(hist_lbl)
+        hist_top.addStretch()
+        btn_clear_hist = _make_btn("Verlauf leeren", C["surface"], C["red"], C["surface_h"], icon_kind="trash")
+        btn_clear_hist.clicked.connect(self._clear_history)
+        hist_top.addWidget(btn_clear_hist)
+        hist_vbox.addLayout(hist_top)
+
+        hist_scroll = QScrollArea()
+        hist_scroll.setWidgetResizable(True)
+        hist_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        hist_scroll.setMaximumHeight(175)
+        self.history_list_widget = QWidget()
+        self.history_list_layout = QVBoxLayout(self.history_list_widget)
+        self.history_list_layout.setContentsMargins(0, 0, 0, 0)
+        self.history_list_layout.setSpacing(4)
+        hist_scroll.setWidget(self.history_list_widget)
+        hist_vbox.addWidget(hist_scroll)
+        act_layout.addWidget(hist_card)
+
+        # Log-Card
+        log_card = QFrame()
+        log_card.setObjectName("logCard")
+        log_card.setStyleSheet(f"QFrame#logCard {{ background-color: {C['card']}; border: 1px solid {C['border']}; border-radius: 12px; }}")
+        self._add_shadow(log_card, blur=16, alpha=75, offset_y=3)
+        log_vbox = QVBoxLayout(log_card)
+        log_vbox.setContentsMargins(16, 12, 16, 14)
+        log_vbox.setSpacing(8)
+
+        log_top = QHBoxLayout()
+        log_top.setSpacing(8)
+        log_lbl = QLabel("Live-Protokoll")
+        log_lbl.setFont(QFont("Segoe UI Variable Text", 10.5, QFont.Weight.DemiBold))
+        log_top.addWidget(log_lbl)
+
+        self.chk_log_errors = ToggleSwitch("Nur Warnungen & Fehler")
+        self.chk_log_errors.stateChanged.connect(lambda: self._on_log_filter_changed())
+        log_top.addWidget(self.chk_log_errors)
+
+        log_top.addStretch()
+        self.entry_log_search = QLineEdit()
+        self.entry_log_search.setPlaceholderText("Log durchsuchen...")
+        self.entry_log_search.setClearButtonEnabled(True)
+        self.entry_log_search.setFixedWidth(180)
+        self.entry_log_search.textChanged.connect(lambda: self._rebuild_log_view())
+        log_top.addWidget(self.entry_log_search)
+
+        btn_copy_log = _make_btn("Kopieren", C["surface"], C["fg"], C["surface_h"])
+        btn_copy_log.clicked.connect(self._copy_logs)
+        log_top.addWidget(btn_copy_log)
+
+        btn_clear_log = _make_btn("Leeren", C["surface"], C["fg"], C["surface_h"])
+        btn_clear_log.clicked.connect(self._clear_log_view)
+        log_top.addWidget(btn_clear_log)
+        log_vbox.addLayout(log_top)
+
+        self.log_text = QTextEdit()
+        self.log_text.setReadOnly(True)
+        self.log_text.setMinimumHeight(220)
+        log_vbox.addWidget(self.log_text, 1)
+
+        act_layout.addWidget(log_card, 1)
+        self.nav_stack.addWidget(act_page)
+
+        # ───────────────────────────────────────────────────────────────────
+        #  SEITE 2: EINSTELLUNGEN (Kategorisiert)
+        # ───────────────────────────────────────────────────────────────────
+        settings_page = QWidget()
+        settings_page.setObjectName("settingsScroll")
+        settings_page.setStyleSheet(f"background-color: {C['bg']};")
+        set_outer = QVBoxLayout(settings_page)
+        set_outer.setContentsMargins(22, 18, 22, 18)
+        set_outer.setSpacing(14)
+
+        set_hdr = QHBoxLayout()
+        set_tbox = QVBoxLayout()
+        set_tbox.setSpacing(2)
+        set_title = QLabel("Einstellungen")
+        set_title.setFont(QFont("Segoe UI Variable Display", 17, QFont.Weight.DemiBold))
+        set_title.setStyleSheet(f"color: {C['fg']};")
+        set_sub = QLabel("Netzwerk, Remote Desktop, Automatisierung und Updates")
+        set_sub.setStyleSheet(f"color: {C['dim']}; font-size: 9pt;")
+        set_tbox.addWidget(set_title)
+        set_tbox.addWidget(set_sub)
+        set_hdr.addLayout(set_tbox)
+        set_hdr.addStretch()
+
+        save_pill = QLabel("Änderungen werden automatisch gespeichert")
+        save_pill.setStyleSheet(
+            f"background-color: {C['card']}; color: {C['dim']}; "
+            f"border: 1px solid {C['border']}; border-radius: 10px; "
+            f"padding: 4px 12px; font-size: 8pt;"
+        )
+        set_hdr.addWidget(save_pill)
+        set_outer.addLayout(set_hdr)
+
+        # Segmented Sub-Tab-Bar
+        sub_bar = QFrame()
+        sub_bar.setObjectName("settingsSubBar")
+        sub_bar.setStyleSheet(f"""
+            QFrame#settingsSubBar {{
+                background-color: {C['card']};
+                border: 1px solid {C['border']};
+                border-radius: 10px;
             }}
-            QCheckBox::indicator:hover {{
-                border: 1px solid {C['accent']}; background: rgba(96,205,255,0.08);
-            }}
-            QCheckBox::indicator:checked {{
-                background: {C['accent']}; border: 1px solid {C['accent']};
-            }}
-        """
+        """)
+        sub_bar_layout = QHBoxLayout(sub_bar)
+        sub_bar_layout.setContentsMargins(6, 6, 6, 6)
+        sub_bar_layout.setSpacing(6)
 
-        # ── Gruppe 1: Netzwerk 🌐 ──────────────────────────────────────────
-        net_body, net_vbox = self._collapsible_group("Netzwerk", "🌐")
-        settings_layout.addWidget(net_body)
+        self.settings_sub_btns: List[Tuple[QPushButton, str, str]] = []
+        settings_tabs = [
+            ("Netzwerk & Tunnel", "shield"),
+            ("Remote Desktop", "monitor"),
+            ("Zeitplan & Limits", "clock"),
+            ("Design & Updates", "palette"),
+        ]
+        for s_idx, (s_lbl, s_ico) in enumerate(settings_tabs):
+            sbtn = QPushButton(f" {s_lbl}")
+            sbtn.setCheckable(True)
+            sbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            sbtn.setIconSize(QSize(15, 15))
+            sbtn.clicked.connect(lambda checked, i=s_idx: self._switch_settings_tab(i))
+            self.settings_sub_btns.append((sbtn, s_lbl, s_ico))
+            sub_bar_layout.addWidget(sbtn, 1)
+        set_outer.addWidget(sub_bar)
 
-        # Server / Ziel
-        net_vbox.addWidget(self._sub_section_label("Server / Ziel"))
+        self.settings_stack = QStackedWidget()
+        set_outer.addWidget(self.settings_stack, 1)
+
+        def _make_settings_scroll_page() -> Tuple[QScrollArea, QVBoxLayout]:
+            sa = QScrollArea()
+            sa.setWidgetResizable(True)
+            sa.setFrameShape(QFrame.Shape.NoFrame)
+            w = QWidget()
+            w.setStyleSheet(f"background-color: {C['bg']};")
+            sa.setWidget(w)
+            vl = QVBoxLayout(w)
+            vl.setContentsMargins(0, 4, 4, 12)
+            vl.setSpacing(14)
+            return sa, vl
+
+        def _make_card(title_txt: str, subtitle_txt: str = "") -> Tuple[QFrame, QVBoxLayout]:
+            card = QFrame()
+            card.setObjectName("settingsCard")
+            card.setStyleSheet(f"""
+                QFrame#settingsCard {{
+                    background-color: {C['card']};
+                    border: 1px solid {C['border']};
+                    border-radius: 12px;
+                }}
+            """)
+            self._add_shadow(card, blur=16, alpha=70, offset_y=3)
+            vl = QVBoxLayout(card)
+            vl.setContentsMargins(18, 16, 18, 16)
+            vl.setSpacing(12)
+            th = QLabel(title_txt)
+            th.setFont(QFont("Segoe UI Variable Text", 10.5, QFont.Weight.Bold))
+            th.setStyleSheet(f"color: {C['fg']};")
+            vl.addWidget(th)
+            if subtitle_txt:
+                ts = QLabel(subtitle_txt)
+                ts.setWordWrap(True)
+                ts.setStyleSheet(f"color: {C['dim']}; font-size: 8.5pt;")
+                vl.addWidget(ts)
+            return card, vl
+
+        # ── Tab 0: Netzwerk & Tunnel ──
+        net_scroll, net_page = _make_settings_scroll_page()
+        c_srv, l_srv = _make_card("UpSnap & Ziel-Server", "Adresse des Servers für Erreichbarkeitstests und das UpSnap-Backend.")
         srv_row = QHBoxLayout()
-        srv_row.setSpacing(8)
+        srv_row.setSpacing(10)
         srv_row.addWidget(QLabel("IP / Hostname"))
         self.entry_target_ip = QLineEdit()
         self.entry_target_ip.setPlaceholderText("z. B. 192.168.1.10")
         self.entry_target_ip.editingFinished.connect(self._apply_server_settings)
-        srv_row.addWidget(self.entry_target_ip)
+        srv_row.addWidget(self.entry_target_ip, 1)
         srv_row.addWidget(QLabel("Port"))
         self.entry_target_port = QLineEdit()
-        self.entry_target_port.setFixedWidth(60)
+        self.entry_target_port.setFixedWidth(78)
         self.entry_target_port.editingFinished.connect(self._apply_server_settings)
         srv_row.addWidget(self.entry_target_port)
-        net_vbox.addLayout(srv_row)
+        l_srv.addLayout(srv_row)
 
-        net_vbox.addWidget(self._hline())
+        http_row = QHBoxLayout()
+        http_row.setSpacing(10)
+        http_row.addWidget(QLabel("HTTP-Check URL"))
+        self.entry_http = QLineEdit()
+        self.entry_http.setPlaceholderText("Optional: https://example.com/health")
+        self.entry_http.editingFinished.connect(self._on_http_changed)
+        http_row.addWidget(self.entry_http, 1)
+        l_srv.addLayout(http_row)
+        net_page.addWidget(c_srv)
 
-        # Verbindung
-        net_vbox.addWidget(self._sub_section_label("Verbindung"))
-        self.chk_auto_reconnect = QCheckBox("Auto-Reconnect bei Verbindungsverlust")
-        self.chk_auto_reconnect.setStyleSheet(chk_qss)
-        self.chk_auto_reconnect.stateChanged.connect(lambda: self._schedule_save())
-        net_vbox.addWidget(self.chk_auto_reconnect)
-
-        self.chk_auto_connect = QCheckBox("Automatisch verbinden beim Start")
-        self.chk_auto_connect.setStyleSheet(chk_qss)
+        c_conn, l_conn = _make_card("Verbindungs-Automatik", "Steuert das Verhalten beim Starten der App und bei Verbindungsabbrüchen.")
+        self.chk_auto_connect = ToggleSwitch("Automatisch beim Start verbinden")
         self.chk_auto_connect.stateChanged.connect(lambda: self._schedule_save())
-        net_vbox.addWidget(self.chk_auto_connect)
+        l_conn.addWidget(self.chk_auto_connect)
 
-        net_vbox.addWidget(self._hline())
+        self.chk_auto_reconnect = ToggleSwitch("Auto-Reconnect Watchdog bei Tunnel-Verlust")
+        self.chk_auto_reconnect.stateChanged.connect(lambda: self._schedule_save())
+        l_conn.addWidget(self.chk_auto_reconnect)
+        net_page.addWidget(c_conn)
 
-        # Split-Tunnel
-        net_vbox.addWidget(self._sub_section_label("Split-Tunnel (Bypass)"))
-        split_info = QLabel("CIDR/IP/Domain pro Zeile, wird vom VPN ausgenommen.")
-        split_info.setStyleSheet(f"color: {C['dim']}; font-size: 8pt;")
-        net_vbox.addWidget(split_info)
+        c_split, l_split = _make_card("Split-Tunnel (Bypass)", "CIDR, IP oder Domain pro Zeile — dieser Traffic wird direkt über das lokale Gateway geleitet.")
         self.split_text = QTextEdit()
         self.split_text.setPlaceholderText("192.168.100.0/24\nexample.com")
-        self.split_text.setFixedHeight(80)
+        self.split_text.setFixedHeight(92)
         self.split_text.textChanged.connect(self._on_split_changed)
-        net_vbox.addWidget(self.split_text)
+        l_split.addWidget(self.split_text)
+        net_page.addWidget(c_split)
+        net_page.addStretch()
+        self.settings_stack.addWidget(net_scroll)
 
-        net_vbox.addWidget(self._hline())
-
-        # HTTP-Check
-        net_vbox.addWidget(self._sub_section_label("HTTP Check"))
-        http_row = QHBoxLayout()
-        http_row.addWidget(QLabel("Überwachungs-URL"))
-        self.entry_http = QLineEdit()
-        self.entry_http.setPlaceholderText("https://example.com/health")
-        self.entry_http.editingFinished.connect(self._on_http_changed)
-        http_row.addWidget(self.entry_http)
-        net_vbox.addLayout(http_row)
-
-        # ── Gruppe 2: Remote Desktop 🖥️ ─────────────────────────────────────
-        rdp_body, rdp_vbox = self._collapsible_group("Remote Desktop", "🖥️")
-        settings_layout.addWidget(rdp_body)
-
-        rdp_vbox.addWidget(self._sub_section_label("Anzeige"))
+        # ── Tab 1: Remote Desktop ──
+        rdp_scroll, rdp_page = _make_settings_scroll_page()
+        c_rdisp, l_rdisp = _make_card("Anzeige & Bildschirm", "Standard-Einstellungen für Windows Remote Desktop (mstsc).")
         rdp_disp = QHBoxLayout()
+        rdp_disp.setSpacing(14)
         rdp_disp.addWidget(QLabel("Auflösung"))
         self.cmb_rdp_res = QComboBox()
-        self.cmb_rdp_res.addItem("Auto", None)
+        self.cmb_rdp_res.addItem("Auto (Fenstergröße)", None)
         for w, h in [(1920, 1080), (1600, 900), (1366, 768), (1280, 720)]:
-            self.cmb_rdp_res.addItem(f"{w} x {h}", (w, h))
+            self.cmb_rdp_res.addItem(f"{w} × {h}", (w, h))
         self.cmb_rdp_res.currentIndexChanged.connect(lambda: self._schedule_save())
         rdp_disp.addWidget(self.cmb_rdp_res)
-        rdp_disp.addSpacing(10)
-        self.chk_rdp_fullscreen = QCheckBox("Vollbild")
-        self.chk_rdp_fullscreen.setStyleSheet(chk_qss)
+        self.chk_rdp_fullscreen = ToggleSwitch("Vollbild")
         self.chk_rdp_fullscreen.stateChanged.connect(lambda: self._schedule_save())
         rdp_disp.addWidget(self.chk_rdp_fullscreen)
-        self.chk_rdp_multimon = QCheckBox("Alle Monitore")
-        self.chk_rdp_multimon.setStyleSheet(chk_qss)
+        self.chk_rdp_multimon = ToggleSwitch("Alle Monitore")
         self.chk_rdp_multimon.stateChanged.connect(lambda: self._schedule_save())
         rdp_disp.addWidget(self.chk_rdp_multimon)
         rdp_disp.addStretch()
-        rdp_vbox.addLayout(rdp_disp)
+        l_rdisp.addLayout(rdp_disp)
+        rdp_page.addWidget(c_rdisp)
 
-        rdp_vbox.addWidget(self._hline())
-
-        rdp_vbox.addWidget(self._sub_section_label("Weiterleitung & Sicherheit"))
+        c_rsec, l_rsec = _make_card("Geräteweiterleitung & Authentifizierung", "Erlaubte Ressourcen innerhalb der Remote-Sitzung.")
         rdp_grid = QGridLayout()
-        rdp_grid.setSpacing(10)
-        self.chk_rdp_clipboard = QCheckBox("Zwischenablage")
-        self.chk_rdp_clipboard.setStyleSheet(chk_qss)
+        rdp_grid.setSpacing(12)
+        self.chk_rdp_clipboard = ToggleSwitch("Zwischenablage teilen")
         self.chk_rdp_clipboard.stateChanged.connect(lambda: self._schedule_save())
         rdp_grid.addWidget(self.chk_rdp_clipboard, 0, 0)
-        self.chk_rdp_drives = QCheckBox("Lokale Laufwerke")
-        self.chk_rdp_drives.setStyleSheet(chk_qss)
+        self.chk_rdp_drives = ToggleSwitch("Lokale Laufwerke einbinden")
         self.chk_rdp_drives.stateChanged.connect(lambda: self._schedule_save())
         rdp_grid.addWidget(self.chk_rdp_drives, 0, 1)
-        self.chk_rdp_windows_hello = QCheckBox("Windows Hello / Smartcard")
-        self.chk_rdp_windows_hello.setStyleSheet(chk_qss)
+        self.chk_rdp_windows_hello = ToggleSwitch("Windows Hello / Smartcard")
         self.chk_rdp_windows_hello.stateChanged.connect(lambda: self._schedule_save())
         rdp_grid.addWidget(self.chk_rdp_windows_hello, 1, 0)
-        self.chk_rdp_webauthn = QCheckBox("Passkeys / WebAuthn")
-        self.chk_rdp_webauthn.setStyleSheet(chk_qss)
+        self.chk_rdp_webauthn = ToggleSwitch("Passkeys / WebAuthn")
         self.chk_rdp_webauthn.stateChanged.connect(lambda: self._schedule_save())
         rdp_grid.addWidget(self.chk_rdp_webauthn, 1, 1)
-        rdp_vbox.addLayout(rdp_grid)
+        l_rsec.addLayout(rdp_grid)
+        rdp_page.addWidget(c_rsec)
 
-        # ── Gruppe 3: Zeitplan & Limits ⏱️ ───────────────────────────────────
-        sched_body, sched_vbox = self._collapsible_group("Zeitplan & Limits", "⏱️")
-        settings_layout.addWidget(sched_body)
+        c_rcred, l_rcred = _make_card("Gespeicherte RDP-Zugangsdaten", "Mit Windows DPAPI verschlüsselte Zugangsdaten pro Host verwalten.")
+        self.rdp_creds_container = QVBoxLayout()
+        self.rdp_creds_container.setSpacing(6)
+        l_rcred.addLayout(self.rdp_creds_container)
+        rdp_page.addWidget(c_rcred)
+        rdp_page.addStretch()
+        self.settings_stack.addWidget(rdp_scroll)
 
-        sched_vbox.addWidget(self._sub_section_label("Automatisierung"))
-        self.chk_schedule = QCheckBox("Zeitplan aktivieren")
-        self.chk_schedule.setStyleSheet(chk_qss)
+        # ── Tab 2: Zeitplan & Limits ──
+        sched_scroll, sched_page = _make_settings_scroll_page()
+        c_sched, l_sched = _make_card("Zeitgesteuerte Verbindungen", "Tunnel zu festgelegten Uhrzeiten automatisch aktivieren oder trennen.")
+        self.chk_schedule = ToggleSwitch("Zeitplan aktivieren")
         self.chk_schedule.stateChanged.connect(lambda: self._schedule_save())
-        sched_vbox.addWidget(self.chk_schedule)
+        l_sched.addWidget(self.chk_schedule)
 
         sched_row = QHBoxLayout()
+        sched_row.setSpacing(12)
         sched_row.addWidget(QLabel("Verbinden um"))
         self.entry_sched_connect = QLineEdit()
         self.entry_sched_connect.setPlaceholderText("08:00")
-        self.entry_sched_connect.setFixedWidth(60)
+        self.entry_sched_connect.setFixedWidth(82)
         self.entry_sched_connect.editingFinished.connect(self._schedule_save)
         sched_row.addWidget(self.entry_sched_connect)
-        sched_row.addSpacing(20)
+        sched_row.addSpacing(12)
         sched_row.addWidget(QLabel("Trennen um"))
         self.entry_sched_disconnect = QLineEdit()
         self.entry_sched_disconnect.setPlaceholderText("18:00")
-        self.entry_sched_disconnect.setFixedWidth(60)
+        self.entry_sched_disconnect.setFixedWidth(82)
         self.entry_sched_disconnect.editingFinished.connect(self._schedule_save)
         sched_row.addWidget(self.entry_sched_disconnect)
         sched_row.addStretch()
-        sched_vbox.addLayout(sched_row)
+        l_sched.addLayout(sched_row)
+        sched_page.addWidget(c_sched)
 
-        sched_vbox.addWidget(self._hline())
-
-        sched_vbox.addWidget(self._sub_section_label("Datenvolumen"))
+        c_bw, l_bw = _make_card("Datenvolumen-Überwachung", "Benachrichtigt dich, sobald eine Sitzung einen Schwellwert überschreitet (0 = aus).")
         bw_row = QHBoxLayout()
-        bw_row.addWidget(QLabel("Warnung bei über"))
+        bw_row.setSpacing(10)
+        bw_row.addWidget(QLabel("Warnung ab"))
         self.entry_bw = QLineEdit()
-        self.entry_bw.setFixedWidth(80)
+        self.entry_bw.setPlaceholderText("0")
+        self.entry_bw.setFixedWidth(96)
         self.entry_bw.editingFinished.connect(self._on_bw_changed)
         bw_row.addWidget(self.entry_bw)
         bw_row.addWidget(QLabel("MB pro Session"))
         bw_row.addStretch()
-        sched_vbox.addLayout(bw_row)
+        l_bw.addLayout(bw_row)
+        sched_page.addWidget(c_bw)
+        sched_page.addStretch()
+        self.settings_stack.addWidget(sched_scroll)
 
-        # ── Gruppe 4: Darstellung & Debug 🎨 ────────────────────────────────
-        debug_body, debug_vbox = self._collapsible_group("Darstellung & Debug", "🎨")
-        settings_layout.addWidget(debug_body)
-
-        debug_vbox.addWidget(self._sub_section_label("Aussehen"))
+        # ── Tab 3: Design & Updates ──
+        upd_scroll, upd_page = _make_settings_scroll_page()
+        c_theme, l_theme = _make_card("Erscheinungsbild & Übersicht", "Akzentfarbe wird sofort live übernommen.")
         color_row = QHBoxLayout()
+        color_row.setSpacing(10)
         color_row.addWidget(QLabel("Akzentfarbe"))
         self.color_group = []
-        colors = [("#22d3ee", "C"), ("#34d399", "G"), ("#f43f5e", "R"), ("#fbbf24", "Y"), ("#a855f7", "V")]
+        colors = [
+            ("#22d3ee", "Cyan"),
+            ("#34d399", "Smaragd"),
+            ("#f43f5e", "Koralle"),
+            ("#fbbf24", "Bernstein"),
+            ("#a855f7", "Violett"),
+            ("#6366f1", "Indigo"),
+        ]
         for hex_code, name in colors:
-            btn = QPushButton(name)
-            btn.setFixedSize(30, 30)
+            btn = QPushButton("")
+            btn.setToolTip(name)
+            btn.setFixedSize(28, 28)
             btn.setCheckable(True)
-            btn.setStyleSheet(f"QPushButton {{ background: {hex_code}; border-radius: 15px; border: 2px solid transparent; font-size: 8pt; color: #000; font-weight: bold; }} QPushButton:checked {{ border: 2px solid white; }}")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(
+                f"QPushButton {{ background: {hex_code}; border-radius: 14px; border: 2px solid transparent; padding: 0; min-height: 0; }} "
+                f"QPushButton:checked {{ border: 3px solid {C['fg']}; }}"
+            )
             btn.clicked.connect(lambda checked, h=hex_code, b=btn: self._on_color_selected(h, b))
             self.color_group.append((hex_code, btn))
             color_row.addWidget(btn)
         color_row.addStretch()
-        debug_vbox.addLayout(color_row)
-
-        debug_vbox.addWidget(self._hline())
-
-        debug_vbox.addWidget(self._sub_section_label("Wartung & Support"))
-        support_row = QHBoxLayout()
-        support_row.setSpacing(10)
-        
-        support_btn = _make_btn("  Logs exportieren (ZIP)", C["surface"], C["fg"], C["surface_h"])
-        support_btn.clicked.connect(self._export_support)
-        support_row.addWidget(support_btn)
-
-        self.btn_update = _make_btn("🔄 Nach Updates suchen", C["surface"], C["fg"], C["surface_h"])
-        self.btn_update.clicked.connect(self._on_update_clicked)
-        support_row.addWidget(self.btn_update)
-        
-        support_row.addStretch()
-        debug_vbox.addLayout(support_row)
-
-        debug_vbox.addWidget(self._hline())
-
-        debug_vbox.addWidget(self._sub_section_label("Startseite"))
-        home_settings_row = QHBoxLayout()
-        home_settings_row.setSpacing(10)
-        home_settings_hint = QLabel("Module ein-/ausblenden, sortieren und die Startseite modular halten.")
-        home_settings_hint.setStyleSheet(f"color: {C['dim']}; font-size: 9pt;")
-        home_settings_hint.setWordWrap(True)
-        home_settings_row.addWidget(home_settings_hint, 1)
-        self.btn_customize_home = _make_btn("Startseite anpassen", C["surface"], C["fg"], C["surface_h"])
-        self.btn_customize_home.setToolTip("Module ein-/ausblenden und sortieren")
+        self.btn_customize_home = _make_btn("Übersicht-Module anpassen", C["surface"], C["fg"], C["surface_h"], icon_kind="sliders")
         self.btn_customize_home.clicked.connect(self._show_home_customize_dialog)
-        home_settings_row.addWidget(self.btn_customize_home)
-        debug_vbox.addLayout(home_settings_row)
+        color_row.addWidget(self.btn_customize_home)
+        l_theme.addLayout(color_row)
+        upd_page.addWidget(c_theme)
 
-        debug_vbox.addWidget(self._hline())
+        c_upd, l_upd = _make_card("Software-Updates & Wartung", f"Installierte Version: v{APP_VERSION} · Repository: {GITHUB_REPO}")
+        mode_txt = "Installierte Anwendung (Setup)" if _is_installed_installation() else (
+            "Portable Standalone-EXE" if getattr(sys, "frozen", False) else "Python-Entwicklungsmodus"
+        )
+        self.update_status_hint = QLabel(f"Installationsmodus: {mode_txt}")
+        self.update_status_hint.setStyleSheet(f"color: {C['dim']}; font-size: 9pt;")
+        l_upd.addWidget(self.update_status_hint)
 
-        # Protokolle (integrierte Expander)
-        debug_vbox.addWidget(self._sub_section_label("Protokolle"))
-        
-        self.log_toggle = QPushButton("›  Protokoll")
-        self.log_toggle.setStyleSheet(self._expander_btn_qss())
-        self.log_toggle.clicked.connect(self._toggle_log)
-        debug_vbox.addWidget(self.log_toggle)
-        self.log_frame = QFrame()
-        self.log_vbox = QVBoxLayout(self.log_frame)
-        self.log_text = QTextEdit()
-        self.log_text.setReadOnly(True)
-        self.log_text.setFixedHeight(120)
-        self.log_vbox.addWidget(self.log_text)
-        self.log_frame.hide()
-        debug_vbox.addWidget(self.log_frame)
+        self.update_progress_bar = QProgressBar()
+        self.update_progress_bar.setRange(0, 100)
+        self.update_progress_bar.setValue(0)
+        self.update_progress_bar.hide()
+        l_upd.addWidget(self.update_progress_bar)
 
-        self.history_toggle = QPushButton("›  Verbindungshistorie")
-        self.history_toggle.setStyleSheet(self._expander_btn_qss())
-        self.history_toggle.clicked.connect(self._toggle_history)
-        debug_vbox.addWidget(self.history_toggle)
-        self.history_frame = QFrame()
-        self.hist_vbox = QVBoxLayout(self.history_frame)
-        self.history_list_widget = QWidget()
-        self.history_list_layout = QVBoxLayout(self.history_list_widget)
-        self.hist_vbox.addWidget(self.history_list_widget)
-        btn_clear_hist = QPushButton("Verlauf leeren")
-        btn_clear_hist.setStyleSheet(f"QPushButton {{ background: transparent; color: {C['red']}; border: none; text-align: right; }}")
-        btn_clear_hist.clicked.connect(self._clear_history)
-        self.hist_vbox.addWidget(btn_clear_hist)
-        self.history_frame.hide()
-        debug_vbox.addWidget(self.history_frame)
+        upd_btn_row = QHBoxLayout()
+        upd_btn_row.setSpacing(10)
+        self.btn_update = _make_btn("Nach Updates suchen", C["accent"], "#061014", C["accent_h"], icon_kind="download")
+        self.btn_update.clicked.connect(self._on_update_clicked)
+        upd_btn_row.addWidget(self.btn_update)
 
-        settings_layout.addStretch()
+        support_btn = _make_btn("Support-ZIP exportieren", C["surface"], C["fg"], C["surface_h"])
+        support_btn.clicked.connect(self._export_support)
+        upd_btn_row.addWidget(support_btn)
+        upd_btn_row.addStretch()
+        l_upd.addLayout(upd_btn_row)
+        upd_page.addWidget(c_upd)
+        upd_page.addStretch()
+        self.settings_stack.addWidget(upd_scroll)
 
-        tabs.addTab(main_tab, "Startseite")
-        tabs.addTab(settings_scroll, "⚙ Einstellungen")
+        self.nav_stack.addWidget(settings_page)
+
+        # Standard-Seiten aktivieren
+        self._switch_page(0)
+        self._switch_settings_tab(0)
 
         # ── Tastaturkürzel ──
         QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(
@@ -2429,6 +2948,212 @@ class VPNApp(QMainWindow):
         QShortcut(QKeySequence("Ctrl+L"), self).activated.connect(self._toggle_log)
         QShortcut(QKeySequence("Ctrl+H"), self).activated.connect(self._toggle_history)
 
+        self._refresh_home_dashboard()
+        self._refresh_rdp_creds_ui()
+
+    def _switch_page(self, index: int, settings_tab: Optional[int] = None):
+        self.nav_stack.setCurrentIndex(index)
+        for i, (btn, label, icon_kind) in enumerate(self.nav_buttons):
+            active = (i == index)
+            btn.setChecked(active)
+            fg_col = C["accent"] if active else C["dim"]
+            bg_col = _hex_rgba(C["accent"], 0.14) if active else "transparent"
+            border_left = f"3px solid {C['accent']}" if active else "3px solid transparent"
+            btn.setIcon(_vec_icon(icon_kind, fg_col, 17))
+            btn.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {bg_col};
+                    color: {C['fg'] if active else C['dim']};
+                    border: none;
+                    border-left: {border_left};
+                    border-radius: 7px;
+                    padding: 9px 12px;
+                    text-align: left;
+                    font-size: 9.5pt;
+                    font-weight: {'700' if active else '600'};
+                }}
+                QPushButton:hover {{
+                    background-color: {_hex_rgba(C['accent'], 0.10) if active else C['surface']};
+                    color: {C['fg']};
+                }}
+            """)
+        if index == 1:
+            self._refresh_history_ui()
+        if index == 2:
+            self._refresh_rdp_creds_ui()
+            if settings_tab is not None:
+                self._switch_settings_tab(settings_tab)
+
+    def _switch_settings_tab(self, index: int):
+        self.settings_stack.setCurrentIndex(index)
+        for i, (btn, label, icon_kind) in enumerate(self.settings_sub_btns):
+            active = (i == index)
+            btn.setChecked(active)
+            fg_col = "#061014" if active else C["dim"]
+            btn.setIcon(_vec_icon(icon_kind, fg_col, 15))
+            if active:
+                btn.setStyleSheet(f"""
+                    QPushButton {{
+                        background-color: {C['accent']};
+                        color: #061014;
+                        border: none;
+                        border-radius: 7px;
+                        padding: 7px 12px;
+                        font-size: 9pt;
+                        font-weight: 700;
+                    }}
+                    QPushButton:hover {{ background-color: {C['accent_h']}; }}
+                """)
+            else:
+                btn.setStyleSheet(f"""
+                    QPushButton {{
+                        background-color: transparent;
+                        color: {C['dim']};
+                        border: none;
+                        border-radius: 7px;
+                        padding: 7px 12px;
+                        font-size: 9pt;
+                        font-weight: 600;
+                    }}
+                    QPushButton:hover {{
+                        background-color: {C['surface']};
+                        color: {C['fg']};
+                    }}
+                """)
+
+    def _jump_to_updates(self):
+        self._switch_page(2, settings_tab=3)
+
+    def _copy_vpn_ip(self):
+        ip_txt = self.vpn_ip_label.text().replace("IP:", "").strip()
+        if not ip_txt or ip_txt == "—":
+            return
+        QApplication.clipboard().setText(ip_txt)
+        old = self.vpn_ip_label.text()
+        self.vpn_ip_label.setText(f"{ip_txt} (Kopiert)")
+        QTimer.singleShot(1400, lambda: self.vpn_ip_label.setText(old) if self.vpn_connected else None)
+
+    def _filter_configs(self, query: str):
+        q = query.strip().lower()
+        for i in range(self.config_listbox.count()):
+            item = self.config_listbox.item(i)
+            item.setHidden(bool(q) and q not in item.text().lower())
+
+    def _style_device_filter_pills(self):
+        for btn, mode in getattr(self, "_dev_filter_btns", []):
+            active = (mode == self._device_filter_mode)
+            btn.setChecked(active)
+            if active:
+                btn.setStyleSheet(f"""
+                    QPushButton {{
+                        background-color: {_hex_rgba(C['accent'], 0.18)};
+                        color: {C['accent']};
+                        border: 1px solid {_hex_rgba(C['accent'], 0.5)};
+                        border-radius: 14px;
+                        padding: 4px 12px;
+                        min-height: 18px;
+                        font-size: 8.5pt;
+                        font-weight: 700;
+                    }}
+                """)
+            else:
+                btn.setStyleSheet(f"""
+                    QPushButton {{
+                        background-color: {C['surface']};
+                        color: {C['dim']};
+                        border: 1px solid {C['border']};
+                        border-radius: 14px;
+                        padding: 4px 12px;
+                        min-height: 18px;
+                        font-size: 8.5pt;
+                        font-weight: 600;
+                    }}
+                    QPushButton:hover {{ color: {C['fg']}; background-color: {C['surface_h']}; }}
+                """)
+
+    def _set_device_filter(self, mode: str):
+        self._device_filter_mode = mode
+        self._style_device_filter_pills()
+        self._apply_device_filter()
+
+    def _apply_device_filter(self):
+        if not self._last_devices:
+            return
+        self._devices_hash = ""
+        self._show_devices(self._last_devices)
+
+    def _manual_refresh_devices(self):
+        if not self.upsnap:
+            return
+        self.btn_refresh_devices.setEnabled(False)
+        self._devices_hash = ""
+        self._auto_refresh_tick()
+        QTimer.singleShot(800, lambda: self.btn_refresh_devices.setEnabled(True))
+
+    def _refresh_rdp_creds_ui(self):
+        if not hasattr(self, "rdp_creds_container"):
+            return
+        while self.rdp_creds_container.count():
+            item = self.rdp_creds_container.takeAt(0)
+            w = item.widget() if item else None
+            if w:
+                w.deleteLater()
+
+        hosts = sorted(set(self._rdp_users.keys()) | set(self._rdp_passwords.keys()))
+        if not hosts:
+            empty = QLabel("Keine gespeicherten RDP-Zugangsdaten vorhanden.")
+            empty.setStyleSheet(f"color: {C['dim']}; font-size: 9pt; padding: 6px 0;")
+            self.rdp_creds_container.addWidget(empty)
+            return
+
+        for host in hosts:
+            row = QFrame()
+            row.setStyleSheet(f"QFrame {{ background-color: {C['surface']}; border: 1px solid {C['border']}; border-radius: 8px; }}")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(12, 8, 10, 8)
+            rl.setSpacing(10)
+            user_txt = self._rdp_users.get(host, "—")
+            has_pw = "Passwort gespeichert" if host in self._rdp_passwords else "Nur Benutzername"
+            lbl = QLabel(f"<b>{host}</b>  ·  {user_txt}  ({has_pw})")
+            lbl.setStyleSheet(f"color: {C['fg']}; font-size: 9pt;")
+            rl.addWidget(lbl, 1)
+            del_btn = _make_btn("Entfernen", C["card"], C["red"], C["surface_h"])
+            del_btn.clicked.connect(lambda checked, h=host: self._delete_rdp_cred(h))
+            rl.addWidget(del_btn)
+            self.rdp_creds_container.addWidget(row)
+
+    def _delete_rdp_cred(self, host: str):
+        self._rdp_users.pop(host, None)
+        self._rdp_passwords.pop(host, None)
+        self._save_settings()
+        self._refresh_rdp_creds_ui()
+
+    def _refresh_theme(self):
+        """Wendet eine neu gewählte Akzentfarbe sofort auf die laufende App an."""
+        app = QApplication.instance()
+        if app:
+            app.setStyleSheet(get_global_qss())
+        self._switch_page(self.nav_stack.currentIndex())
+        self._switch_settings_tab(self.settings_stack.currentIndex())
+        self._style_device_filter_pills()
+        for b, bg_fn in [
+            (self.btn_connect, lambda: _style_btn(self.btn_connect, C["accent"], "#061014", C["accent_h"])),
+            (self.sidebar_quick_btn, lambda: _style_btn(
+                self.sidebar_quick_btn,
+                C["red"] if self.vpn_connected else C["accent"],
+                "#ffffff" if self.vpn_connected else "#061014",
+                "#fca5a5" if self.vpn_connected else C["accent_h"]
+            )),
+            (self.btn_login, lambda: _style_btn(self.btn_login, C["accent"], "#061014", C["accent_h"])),
+            (self.btn_update, lambda: _style_btn(
+                self.btn_update,
+                C["green"] if self._update_info else C["accent"],
+                "#061014",
+                "#6ee7b7" if self._update_info else C["accent_h"]
+            )),
+        ]:
+            if b:
+                bg_fn()
         self._refresh_home_dashboard()
 
     def _normalize_home_modules(self):
@@ -2604,180 +3329,161 @@ class VPNApp(QMainWindow):
         line.setStyleSheet(f"background-color: {C['border']}; border: none; height: 1px; margin: 4px 0;")
         return line
 
-    def _collapsible_group(self, title: str, icon: str) -> tuple[QWidget, QVBoxLayout]:
-        container = QWidget()
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-
-        header = QPushButton(f"▼  {icon}  {title}")
-        header.setCheckable(True)
-        header.setChecked(True)
-
-        def _header_qss(open_state: bool) -> str:
-            radius = "8px 8px 0px 0px" if open_state else "8px"
-            return f"""
-                QPushButton {{
-                    background-color: {C['surface']}; color: {C['fg']}; border: 1px solid {C['border']};
-                    border-radius: {radius}; padding: 10px 15px; text-align: left; font-weight: bold; font-size: 10pt;
-                }}
-                QPushButton:hover {{ background-color: {C['surface_h']}; }}
-            """
-
-        header.setStyleSheet(_header_qss(True))
-
-        body = QFrame()
-        body.setStyleSheet(f"QFrame {{ background: {C['card']}; border: 1px solid {C['border']}; border-top: none; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }}")
-        
-        shadow = QGraphicsDropShadowEffect()
-        shadow.setBlurRadius(15)
-        shadow.setColor(QColor(0, 0, 0, 80))
-        shadow.setOffset(0, 3)
-        container.setGraphicsEffect(shadow)
-        
-        body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(16, 12, 16, 12)
-        body_layout.setSpacing(12)
-
-        def on_toggle():
-            visible = not body.isVisible()
-            body.setVisible(visible)
-            arrow = "▼" if visible else "▶"
-            header.setText(f"{arrow}  {icon}  {title}")
-            header.setStyleSheet(_header_qss(visible))
-
-        header.clicked.connect(on_toggle)
-        layout.addWidget(header)
-        layout.addWidget(body)
-        return container, body_layout
-
     def _on_color_selected(self, hex_code: str, btn: QPushButton):
         for h, b in self.color_group:
             b.setChecked(b == btn)
         self.accent_color_pref = hex_code
+        _apply_accent_color(hex_code)
+        self._refresh_theme()
         self._schedule_save()
-
-    @staticmethod
-    def _expander_btn_qss() -> str:
-        """QSS für aufklappbare Sektions-Buttons."""
-        return f"""
-            QPushButton {{
-                background: transparent;
-                color: {C['dim']};
-                border: none;
-                font-size: 9pt;
-                font-family: 'Segoe UI Variable Text', 'Segoe UI';
-                padding: 4px 2px;
-                text-align: left;
-            }}
-            QPushButton:hover {{ color: {C['fg']}; }}
-        """
 
     # ── Status ─────────────────────────────────────────────────────────────
 
     def _set_status(self, text: str, color: str):
         self._status_color = color
+        self._status_text = text
+        is_active = color in (C["green"], C["yellow"], C["orange"])
         self.status_dot.set_color(color)
+        self.status_dot.set_pulsing(is_active)
         self.status_label.setText(text)
         self.status_label.setStyleSheet(f"color: {color}; background: transparent;")
+        if hasattr(self, "sidebar_dot"):
+            self.sidebar_dot.set_color(color)
+            self.sidebar_dot.set_pulsing(is_active)
+            self.sidebar_status_lbl.setText(text)
+            self.sidebar_status_lbl.setStyleSheet(f"color: {color}; font-weight: 700; font-size: 9.5pt;")
         self._update_window_title()
         self._refresh_home_dashboard()
 
-    def _build_home_summary_card(self, title: str, value: str, detail: str) -> QFrame:
-        card = QFrame()
-        card.setStyleSheet(f"""
-            QFrame {{
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                    stop:0 {C['card']}, stop:1 {C['surface']});
-                border: 1px solid {C['border']};
-                border-radius: 10px;
-            }}
-        """)
-        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(14, 10, 14, 10)
-        layout.setSpacing(4)
-
-        title_label = QLabel(title)
-        title_label.setStyleSheet(f"color: {C['dim']}; font-size: 8.5pt; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;")
-        value_label = QLabel(value)
-        value_label.setStyleSheet(f"color: {C['fg']}; font-size: 11pt; font-weight: 700;")
-        detail_label = QLabel(detail)
-        detail_label.setWordWrap(True)
-        detail_label.setStyleSheet(f"color: {C['dim']}; font-size: 8.5pt;")
-
-        layout.addWidget(title_label)
-        layout.addWidget(value_label)
-        layout.addWidget(detail_label)
-        card._home_value_label = value_label
-        card._home_detail_label = detail_label
-        return card
-
     def _refresh_home_dashboard(self):
-        if not hasattr(self, "home_status_card"):
+        if not hasattr(self, "hero_sub_label"):
             return
 
+        tn = extract_tunnel_name(self.active_config) if self.active_config else ""
         if self.vpn_connected:
-            vpn_value = "Verbunden"
-            vpn_detail = getattr(self, "duration_label", QLabel()).text() or "Verbindung aktiv"
-            vpn_color = C["green"]
+            sub = f"Aktiver Tunnel: {tn}" if tn else "WireGuard-Tunnel ist aktiv"
+            if TARGET_IP:
+                sub += f"  ·  Ziel: {TARGET_IP}:{TARGET_PORT}"
+            self.hero_sub_label.setText(sub)
+        elif self._status_text in ("Verbinde...", "Trenne...", "Abbreche...") or "Reconnect" in self._status_text:
+            sel = self.config_listbox.currentRow() if hasattr(self, "config_listbox") else -1
+            sel_name = extract_tunnel_name(self.configs[sel][1]) if (0 <= sel < len(self.configs)) else ""
+            self.hero_sub_label.setText(f"Tunnel wird verarbeitet: {sel_name}" if sel_name else "Verbindungsvorgang läuft...")
         else:
-            vpn_value = "Getrennt"
-            vpn_detail = "Bereit für die nächste Verbindung"
-            vpn_color = getattr(self, "_status_color", C["red"])
+            self.hero_sub_label.setText("Bereit — Wähle ein WireGuard-Profil zum Verbinden")
 
-        self.home_status_card._home_value_label.setText(vpn_value)
-        self.home_status_card._home_value_label.setStyleSheet(f"color: {vpn_color}; font-size: 11pt; font-weight: 700;")
-        self.home_status_card._home_detail_label.setText(vpn_detail)
+        if hasattr(self, "upsnap_target_chip"):
+            if TARGET_IP:
+                self.upsnap_target_chip.setText(f"{TARGET_IP}:{TARGET_PORT}")
+            else:
+                self.upsnap_target_chip.setText("Server konfigurieren")
 
-        ping_label = getattr(self, "ping_label", None)
-        transfer_label = getattr(self, "transfer_label", None)
-        ping_value = ping_label.text() if ping_label and ping_label.text() else "Ping --"
-        transfer_value = transfer_label.text() if transfer_label and transfer_label.text() else "Noch keine Statistik"
-        self.home_perf_card._home_value_label.setText(ping_value)
-        self.home_perf_card._home_detail_label.setText(transfer_value)
-
-        upsnap_value = self.upsnap_auth_label.text() if hasattr(self, "upsnap_auth_label") else "Nicht angemeldet"
-        if self.upsnap is not None:
-            upsnap_detail = "Geräte und Wecken sind aktiv"
-            upsnap_color = C["green"]
-        else:
-            upsnap_detail = "Anmelden im Einstellungen-Tab"
-            upsnap_color = C["dim"]
-        self.home_upsnap_card._home_value_label.setText(upsnap_value)
-        self.home_upsnap_card._home_value_label.setStyleSheet(f"color: {upsnap_color}; font-size: 11pt; font-weight: 700;")
-        self.home_upsnap_card._home_detail_label.setText(upsnap_detail)
+        if hasattr(self, "sidebar_tunnel_lbl"):
+            if self.vpn_connected and tn:
+                self.sidebar_tunnel_lbl.setText(f"Tunnel: {tn}")
+                self.sidebar_duration_lbl.setText(self.duration_label.text() if self.duration_label.text() != "--:--:--" else "")
+                self.sidebar_quick_btn.setText("Trennen")
+                _style_btn(self.sidebar_quick_btn, C["red"], "#ffffff", "#fca5a5")
+                self.sidebar_quick_btn.setIcon(_vec_icon("power", "#ffffff", 15))
+                self.sidebar_quick_btn.setEnabled(self.btn_disconnect.isEnabled())
+            else:
+                self.sidebar_tunnel_lbl.setText("Kein Tunnel aktiv")
+                self.sidebar_duration_lbl.setText("")
+                self.sidebar_quick_btn.setText("Verbinden")
+                _style_btn(self.sidebar_quick_btn, C["accent"], "#061014", C["accent_h"])
+                self.sidebar_quick_btn.setIcon(_vec_icon("power", "#061014", 15))
+                self.sidebar_quick_btn.setEnabled(bool(self.configs) and self.btn_connect.isEnabled())
 
     # ── Log ────────────────────────────────────────────────────────────────
 
     def _toggle_log(self):
-        if self._log_visible:
-            self.log_frame.hide()
-            self.log_toggle.setText("›  Protokoll")
-            self._log_visible = False
-        else:
-            self.log_frame.show()
-            self.log_toggle.setText("⌄  Protokoll")
-            self._log_visible = True
+        if hasattr(self, "nav_stack"):
+            if self.nav_stack.currentIndex() == 1:
+                self._switch_page(0)
+            else:
+                self._switch_page(1)
 
-    def _append_log(self, msg: str):
-        self.log_text.append(f"[{time.strftime('%H:%M:%S')}] {msg}")
-        # Max 500 Zeilen
-        doc = self.log_text.document()
-        if doc.blockCount() > 500:
-            cursor = self.log_text.textCursor()
-            cursor.movePosition(cursor.MoveOperation.Start)
-            cursor.movePosition(cursor.MoveOperation.Down,
-                                cursor.MoveMode.KeepAnchor,
-                                doc.blockCount() - 500)
-            cursor.removeSelectedText()
+    def _on_log_filter_changed(self):
+        self._log_filter_errors_only = self.chk_log_errors.isChecked()
+        self._rebuild_log_view()
+
+    @staticmethod
+    def _format_log_html(entry: str) -> str:
+        esc = (entry.replace("&", "&amp;")
+                    .replace("<", "&lt;")
+                    .replace(">", "&gt;"))
+        low = entry.lower()
+        if any(w in low for w in ("fehler", "error", "fehlgeschlagen", "abgebrochen", "kritisch")):
+            col = C["red"]
+        elif any(w in low for w in ("warn", "timeout", "nicht erreichbar", "abgelaufen")):
+            col = C["yellow"]
+        elif any(w in low for w in ("verbunden", "erfolgreich", "abgeschlossen", "angemeldet", "aktiv")):
+            col = C["green"]
+        else:
+            col = C["dim"]
+        if esc.startswith("[") and "]" in esc[:14]:
+            ts_end = esc.index("]") + 1
+            return (f'<span style="color:#64748b;">{esc[:ts_end]}</span>'
+                    f'<span style="color:{col};">{esc[ts_end:]}</span>')
+        return f'<span style="color:{col};">{esc}</span>'
+
+    def _entry_matches_log_filter(self, entry: str) -> bool:
+        if self._log_filter_errors_only:
+            low = entry.lower()
+            if not any(w in low for w in ("fehler", "error", "warn", "fehlgeschlagen", "timeout", "abgebrochen")):
+                return False
+        q = self.entry_log_search.text().strip().lower() if hasattr(self, "entry_log_search") else ""
+        if q and q not in entry.lower():
+            return False
+        return True
+
+    def _rebuild_log_view(self):
+        if not hasattr(self, "log_text"):
+            return
+        self.log_text.clear()
+        html_lines = [
+            self._format_log_html(e)
+            for e in self._log_entries
+            if self._entry_matches_log_filter(e)
+        ]
+        if html_lines:
+            self.log_text.setHtml("<br>".join(html_lines))
         sb = self.log_text.verticalScrollBar()
         sb.setValue(sb.maximum())
+
+    def _append_log(self, msg: str):
+        entry = f"[{time.strftime('%H:%M:%S')}] {msg}"
+        self._log_entries.append(entry)
+        if len(self._log_entries) > 500:
+            self._log_entries = self._log_entries[-500:]
+        if not hasattr(self, "log_text"):
+            return
+        if self._entry_matches_log_filter(entry):
+            self.log_text.append(self._format_log_html(entry))
+            doc = self.log_text.document()
+            if doc.blockCount() > 500:
+                cursor = self.log_text.textCursor()
+                cursor.movePosition(cursor.MoveOperation.Start)
+                cursor.movePosition(cursor.MoveOperation.Down,
+                                    cursor.MoveMode.KeepAnchor,
+                                    doc.blockCount() - 500)
+                cursor.removeSelectedText()
+            sb = self.log_text.verticalScrollBar()
+            sb.setValue(sb.maximum())
+
+    def _copy_logs(self):
+        txt = "\n".join(self._log_entries)
+        if txt:
+            QApplication.clipboard().setText(txt)
+            self._notify("Protokoll", "Logs wurden in die Zwischenablage kopiert.")
+
+    def _clear_log_view(self):
+        self._log_entries.clear()
+        self.log_text.clear()
 
     # ── Configs ────────────────────────────────────────────────────────────
 
     def _tray_quick_connect(self, config_path: str):
-        # find index to set active list
         for i in range(self.config_listbox.count()):
             if i < len(self.configs) and self.configs[i][1] == config_path:
                 self.config_listbox.setCurrentRow(i)
@@ -2791,16 +3497,27 @@ class VPNApp(QMainWindow):
         if not self.configs:
             self.config_listbox.addItem("  Keine Konfigurationen gefunden")
             self.btn_connect.setEnabled(False)
+            if hasattr(self, "vpn_count_badge"):
+                self.vpn_count_badge.setText("0 Profile")
             act_none = QAction("Keine Konfigurationen gefunden", self)
             act_none.setEnabled(False)
             self.tray_connect_menu.addAction(act_none)
         else:
             for name, path in self.configs:
-                self.config_listbox.addItem(f"  {name}")
+                item = QListWidgetItem(f"  {name}")
+                item.setData(Qt.ItemDataRole.UserRole, path)
+                self.config_listbox.addItem(item)
                 act = QAction(name, self)
                 act.triggered.connect(lambda checked, p=path: self._tray_quick_connect(p))
                 self.tray_connect_menu.addAction(act)
             self.config_listbox.setCurrentRow(0)
+            self.btn_connect.setEnabled(not self.vpn_connected)
+            if hasattr(self, "vpn_count_badge"):
+                n = len(self.configs)
+                self.vpn_count_badge.setText(f"{n} {'Profil' if n == 1 else 'Profile'}")
+            if hasattr(self, "entry_wg_search") and self.entry_wg_search.text():
+                self._filter_configs(self.entry_wg_search.text())
+        self._refresh_home_dashboard()
 
     # ── Auto-Update ────────────────────────────────────────────────────────
 
@@ -2824,14 +3541,17 @@ class VPNApp(QMainWindow):
     def _show_update_btn(self, info: dict):
         tag = info["tag"]
         size_mb = info.get("size", 0) / (1024 * 1024)
-        text = f"⬆ Update verfügbar: {tag} ({size_mb:.1f} MB)"
+        text = f"Update {tag} installieren ({size_mb:.1f} MB)"
         self.btn_update.setText(text)
-        self.btn_update.setStyleSheet(
-            f"QPushButton {{ background-color: {C['green']}; color: #000000; font-weight: bold; "
-            f"border: none; border-radius: 6px; padding: 6px 12px; }} "
-            f"QPushButton:hover {{ background-color: #8fdf81; }}"
-        )
+        _style_btn(self.btn_update, C["green"], "#061014", "#6ee7b7")
+        self.btn_update.setIcon(_vec_icon("download", "#061014", 15))
         self.btn_update.setEnabled(True)
+        if hasattr(self, "sidebar_update_btn"):
+            self.sidebar_update_btn.setText(f"Update {tag} verfügbar")
+            self.sidebar_update_btn.show()
+        if hasattr(self, "update_status_hint"):
+            self.update_status_hint.setText(f"Neue Version {tag} ({size_mb:.1f} MB) bereit zur Installation.")
+            self.update_status_hint.setStyleSheet(f"color: {C['green']}; font-size: 9pt; font-weight: 600;")
         if hasattr(self, '_tray') and self._tray and self._tray.isVisible():
             self._tray.showMessage(
                 "VPN Connect Update",
@@ -2845,12 +3565,12 @@ class VPNApp(QMainWindow):
             self._start_update_download(self._update_info)
         else:
             self.btn_update.setEnabled(False)
-            self.btn_update.setText("⏳ Suche nach Updates...")
+            self.btn_update.setText("Suche nach Updates...")
             threading.Thread(target=self._check_update_bg, kwargs={"manual": True}, daemon=True).start()
 
     def _on_update_not_found(self, current_ver: str):
         self.btn_update.setEnabled(True)
-        self.btn_update.setText("🔄 Nach Updates suchen")
+        self.btn_update.setText("Nach Updates suchen")
         QMessageBox.information(
             self, "Update-Prüfung",
             f"Sie nutzen bereits die neueste Version (v{current_ver})."
@@ -2858,7 +3578,7 @@ class VPNApp(QMainWindow):
 
     def _on_update_check_failed(self, err_msg: str):
         self.btn_update.setEnabled(True)
-        self.btn_update.setText("🔄 Nach Updates suchen")
+        self.btn_update.setText("Nach Updates suchen")
         QMessageBox.warning(
             self, "Update-Prüfung",
             f"Update-Prüfung fehlgeschlagen:\n{err_msg}\n\nBitte prüfen Sie Ihre Internetverbindung."
@@ -2866,6 +3586,11 @@ class VPNApp(QMainWindow):
 
     def _on_update_prompt(self, info: dict):
         self._start_update_download(info)
+
+    def _on_update_progress_pct(self, pct: int):
+        if hasattr(self, "update_progress_bar"):
+            self.update_progress_bar.show()
+            self.update_progress_bar.setValue(max(0, min(100, pct)))
 
     def _start_update_download(self, info: dict):
         if not getattr(sys, 'frozen', False):
@@ -2885,7 +3610,10 @@ class VPNApp(QMainWindow):
             return
 
         self.btn_update.setEnabled(False)
-        self.btn_update.setText("⬆ Lade herunter...")
+        self.btn_update.setText("Lade herunter...")
+        if hasattr(self, "update_progress_bar"):
+            self.update_progress_bar.setValue(0)
+            self.update_progress_bar.show()
 
         def work():
             temp_dir = os.environ.get("TEMP", _base_dir)
@@ -2898,7 +3626,8 @@ class VPNApp(QMainWindow):
                 if total > 0:
                     pct = int(done / total * 100)
                     self.sig.update_progress_signal.emit(
-                        f"⬆ {pct}%  ({done // 1024 // 1024}/{total // 1024 // 1024} MB)")
+                        f"{pct}% ({done // 1024 // 1024}/{total // 1024 // 1024} MB)")
+                    self.sig.update_progress_pct_signal.emit(pct)
 
             if expected_sha:
                 log(f"Erwartete SHA256: {expected_sha}")
@@ -2917,20 +3646,18 @@ class VPNApp(QMainWindow):
 
     def _on_update_failed(self):
         self.btn_update.setEnabled(True)
+        if hasattr(self, "update_progress_bar"):
+            self.update_progress_bar.hide()
         if self._update_info:
             self._show_update_btn(self._update_info)
         else:
-            self.btn_update.setText("🔄 Nach Updates suchen")
-            self.btn_update.setStyleSheet(
-                f"QPushButton {{ background-color: {C['surface']}; color: {C['fg']}; "
-                f"border: 1px solid {C['border']}; border-radius: 6px; padding: 6px 12px; }} "
-                f"QPushButton:hover {{ background-color: {C['surface_h']}; }}"
-            )
+            self.btn_update.setText("Nach Updates suchen")
+            _style_btn(self.btn_update, C["accent"], "#061014", C["accent_h"])
         QMessageBox.critical(self, "Update", "Update-Download oder -Installation ist fehlgeschlagen.")
 
     def _apply_update(self, new_exe: str):
         self.btn_update.setEnabled(False)
-        self.btn_update.setText("⬆ Installiere...")
+        self.btn_update.setText("Installiere Update...")
         active_config = self.active_config
 
         def work():
@@ -3019,11 +3746,12 @@ class VPNApp(QMainWindow):
         # Duration-Timer starten
         self._connect_time = time.time()
         self.duration_label.setText("00:00:00")
-        self.duration_label.show()
+        self.duration_label.setStyleSheet(f"color: {C['green']};")
         self._duration_timer.start()
 
         # Ping starten
-        self.ping_label.show()
+        self.ping_label.setText("...")
+        self.ping_label.setStyleSheet(f"color: {C['dim']};")
         self._ping_timer.start()
         self._ping_tick()  # sofort einmal pingen
 
@@ -3031,6 +3759,8 @@ class VPNApp(QMainWindow):
         self._session_rx = 0
         self._session_tx = 0
         self._bw_alerted = False
+        self.transfer_label.setText("↓ 0 B  ↑ 0 B")
+        self.transfer_label.setStyleSheet(f"color: {C['fg']};")
         self._transfer_timer.start()
         self._transfer_tick()
 
@@ -3087,15 +3817,19 @@ class VPNApp(QMainWindow):
 
         # Timer stoppen
         self._duration_timer.stop()
-        self.duration_label.hide()
+        self.duration_label.setText("--:--:--")
+        self.duration_label.setStyleSheet(f"color: {C['dim']};")
         self._ping_timer.stop()
-        self.ping_label.hide()
+        self.ping_label.setText("-- ms")
+        self.ping_label.setStyleSheet(f"color: {C['dim']};")
         self._session_rx = 0
         self._session_tx = 0
-        self.vpn_ip_label.hide()
+        self.vpn_ip_label.setText("—")
+        self.vpn_ip_label.setStyleSheet(f"color: {C['dim']};")
         self._watchdog_timer.stop()
         self._transfer_timer.stop()
-        self.transfer_label.hide()
+        self.transfer_label.setText("↓ 0 B  ↑ 0 B")
+        self.transfer_label.setStyleSheet(f"color: {C['dim']};")
         self._stop_auto_refresh()
         self._refresh_in_progress = False
         self._active_ops.clear()
@@ -3395,6 +4129,7 @@ class VPNApp(QMainWindow):
             self._loading = False
 
         # Bereits laufenden Tunnel erkennen und UI synchronisieren
+        self._refresh_rdp_creds_ui()
         if self._detect_external_tunnel():
             _auto_connect = False
 
@@ -3445,16 +4180,19 @@ class VPNApp(QMainWindow):
                 self._session_config_name = name
                 self._session_start_time = self._connect_time
                 self.duration_label.setText("00:00:00")
-                self.duration_label.show()
+                self.duration_label.setStyleSheet(f"color: {C['green']};")
                 self._duration_timer.start()
 
-                self.ping_label.show()
+                self.ping_label.setText("...")
+                self.ping_label.setStyleSheet(f"color: {C['dim']};")
                 self._ping_timer.start()
 
                 # Watchdog starten falls auto-reconnect aktiviert
                 if self.chk_auto_reconnect.isChecked():
                     self._watchdog_timer.start()
 
+                self.transfer_label.setText("↓ 0 B  ↑ 0 B")
+                self.transfer_label.setStyleSheet(f"color: {C['fg']};")
                 self._transfer_timer.start()
                 self._transfer_tick()
 
@@ -3555,6 +4293,7 @@ class VPNApp(QMainWindow):
                 self.vpn_connected and bool(TARGET_IP))
         if hasattr(self, 'btn_login'):
             self.btn_login.setEnabled(bool(TARGET_IP) or (self.upsnap is not None))
+        self._refresh_home_dashboard()
         if save:
             self._save_settings()
 
@@ -3604,8 +4343,15 @@ class VPNApp(QMainWindow):
 
         if not TARGET_IP:
             if show_dialog:
-                QMessageBox.warning(self, "UpSnap",
-                                    "Bitte IP/Hostname unter 'Server / Ziel' angeben.")
+                reply = QMessageBox.question(
+                    self, "UpSnap Server fehlt",
+                    "Es ist noch keine Server-IP für UpSnap konfiguriert.\n\n"
+                    "Jetzt zu den Netzwerkeinstellungen wechseln?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                )
+                if reply == QMessageBox.StandardButton.Yes:
+                    self._switch_page(2, settings_tab=0)
+                    self.entry_target_ip.setFocus()
             else:
                 log("UpSnap Auto-Login uebersprungen: kein Server / Ziel gesetzt.", "warning")
             return
@@ -3653,9 +4399,8 @@ class VPNApp(QMainWindow):
         form.addRow("Passwort", pass_edit)
         layout.addLayout(form)
 
-        remember = QCheckBox("Zugangsdaten merken")
+        remember = ToggleSwitch("Zugangsdaten merken")
         remember.setChecked(self._remember_upsnap_credentials)
-        remember.setStyleSheet(f"color: {C['dim']}; font-size: 9pt;")
         layout.addWidget(remember)
 
         buttons = QDialogButtonBox(
@@ -3704,20 +4449,38 @@ class VPNApp(QMainWindow):
 
     def _mark_upsnap_logged_out(self):
         self.upsnap_auth_label.setText("Nicht angemeldet")
-        self.upsnap_auth_label.setStyleSheet(f"color: {C['dim']}; font-size: 9pt; font-weight: 600;")
+        self.upsnap_auth_label.setStyleSheet(
+            f"background-color: {C['surface']}; color: {C['dim']}; "
+            f"border: 1px solid {C['border']}; border-radius: 10px; "
+            f"padding: 3px 10px; font-size: 8pt; font-weight: 600;"
+        )
+        if hasattr(self, "btn_refresh_devices"):
+            self.btn_refresh_devices.hide()
+        if hasattr(self, "upsnap_filter_bar"):
+            self.upsnap_filter_bar.hide()
         self._refresh_home_dashboard()
 
     def _on_logged_in(self):
         """UI nach erfolgreichem Login umschalten."""
         self.btn_login.setText("Abmelden")
+        _style_btn(self.btn_login, C["surface"], C["fg"], C["surface_h"])
         self.btn_login.setEnabled(True)
         self.upsnap_auth_label.setText("Angemeldet")
-        self.upsnap_auth_label.setStyleSheet(f"color: {C['green']}; font-size: 9pt; font-weight: 600;")
+        self.upsnap_auth_label.setStyleSheet(
+            f"background-color: {_hex_rgba(C['green'], 0.16)}; color: {C['green']}; "
+            f"border: 1px solid {_hex_rgba(C['green'], 0.45)}; border-radius: 10px; "
+            f"padding: 3px 10px; font-size: 8pt; font-weight: 700;"
+        )
+        if hasattr(self, "btn_refresh_devices"):
+            self.btn_refresh_devices.show()
+        if hasattr(self, "upsnap_filter_bar"):
+            self.upsnap_filter_bar.show()
         self._refresh_home_dashboard()
 
     def _on_logout(self):
         """Abmelden und UI zurücksetzen."""
         self.upsnap = None
+        self._last_devices = []
         self._stop_auto_refresh()
         self._devices_hash = ""
         self._refresh_in_progress = False
@@ -3732,6 +4495,7 @@ class VPNApp(QMainWindow):
 
         # UI zurücksetzen
         self.btn_login.setText("Anmelden")
+        _style_btn(self.btn_login, C["accent"], "#061014", C["accent_h"])
         self.btn_login.setEnabled(bool(TARGET_IP))
         self._mark_upsnap_logged_out()
         log("UpSnap abgemeldet.")
@@ -3739,16 +4503,25 @@ class VPNApp(QMainWindow):
 
     # ── Device-Anzeige ─────────────────────────────────────────────────────
 
+    def _copy_device_ip(self, ip: str, lbl: QLabel):
+        if not ip or ip == "?":
+            return
+        QApplication.clipboard().setText(ip)
+        lbl.setText(f"{ip} · Kopiert")
+        QTimer.singleShot(1200, lambda: lbl.setText(ip) if lbl else None)
+
     def _show_devices(self, devices: List[dict]):
         self._last_devices = devices
-        # Smart-Refresh: Hash berechnen (nur relevante Felder)
+        q_filter = self.entry_device_search.text().strip().lower() if hasattr(self, "entry_device_search") else ""
+        # Smart-Refresh: Hash berechnen (inkl. Filter-Status)
         hash_data = [(d.get("id", ""), d.get("name", ""), d.get("ip", ""),
                        d.get("status", "")) for d in devices]
-        new_hash = hashlib.md5(json.dumps(hash_data, sort_keys=True).encode()).hexdigest()
+        new_hash = hashlib.md5(
+            json.dumps([hash_data, self._device_filter_mode, q_filter, self._favorites], sort_keys=True).encode()
+        ).hexdigest()
 
         # Rebuild unterdrücken wenn aktive Operationen laufen
         if self._active_ops:
-            # Info-Label trotzdem aktualisieren
             self._update_device_info(devices)
             return
 
@@ -3765,10 +4538,12 @@ class VPNApp(QMainWindow):
             w.deleteLater()
         self._device_widgets.clear()
         self.upsnap_hint.hide()
+        if hasattr(self, "upsnap_filter_bar") and self.upsnap is not None:
+            self.upsnap_filter_bar.show()
 
         if not devices:
-            lbl = QLabel("Keine Geraete.")
-            lbl.setStyleSheet(f"color: {C['dim']}; font-size: 9pt;")
+            lbl = QLabel("Keine Geräte in UpSnap gefunden.")
+            lbl.setStyleSheet(f"color: {C['dim']}; font-size: 9pt; padding: 12px;")
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.device_frame.addWidget(lbl)
             self._device_widgets.append(lbl)
@@ -3776,69 +4551,124 @@ class VPNApp(QMainWindow):
             self._update_device_info(devices)
             return
 
-        # Favoriten zuerst sortieren
+        # Filter anwenden
+        filtered = []
+        for dev in devices:
+            did = dev.get("id", "")
+            name = str(dev.get("name", ""))
+            ip = str(dev.get("ip", ""))
+            online = dev.get("status") == "online"
+            if self._device_filter_mode == "online" and not online:
+                continue
+            if self._device_filter_mode == "fav" and did not in self._favorites:
+                continue
+            if q_filter and (q_filter not in name.lower() and q_filter not in ip.lower()):
+                continue
+            filtered.append(dev)
+
+        if not filtered:
+            lbl = QLabel("Keine passenden Geräte für den aktuellen Filter.")
+            lbl.setStyleSheet(f"color: {C['dim']}; font-size: 9pt; padding: 12px;")
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.device_frame.addWidget(lbl)
+            self._device_widgets.append(lbl)
+            self.btn_login.setEnabled(True)
+            self._update_device_info(devices)
+            return
+
+        # Favoriten zuerst, dann Online, dann Name
         def _sort_key(dev):
-            return (0 if dev.get("id", "") in self._favorites else 1, dev.get("name", ""))
-        devices_sorted = sorted(devices, key=_sort_key)
+            return (
+                0 if dev.get("id", "") in self._favorites else 1,
+                0 if dev.get("status") == "online" else 1,
+                str(dev.get("name", "")).lower(),
+            )
+        devices_sorted = sorted(filtered, key=_sort_key)
 
         _btn_qss = f"""
             QPushButton {{
                 background: {C['card']}; color: {C['fg']};
-                border: 1px solid {C['border']}; border-radius: 4px;
-                padding: 5px 12px; font-size: 9pt; font-weight: 500;
+                border: 1px solid {C['border']}; border-radius: 6px;
+                padding: 5px 12px; min-height: 22px; font-size: 8.5pt; font-weight: 600;
             }}
             QPushButton:hover {{
                 background: {C['surface_h']}; border: 1px solid {C['border_l']};
             }}
             QPushButton:pressed {{ background: {C['surface']}; }}
             QPushButton:disabled {{
-                background: {C['surface']}; color: rgba(255,255,255,0.3);
+                background: {C['surface']}; color: rgba(148,163,184,0.35);
+                border: 1px solid {C['border']};
+            }}
+        """
+
+        _accent_btn_qss = f"""
+            QPushButton {{
+                background: {_hex_rgba(C['accent'], 0.18)}; color: {C['accent']};
+                border: 1px solid {_hex_rgba(C['accent'], 0.50)}; border-radius: 6px;
+                padding: 5px 14px; min-height: 22px; font-size: 8.5pt; font-weight: 700;
+            }}
+            QPushButton:hover {{
+                background: {C['accent']}; color: #061014; border: 1px solid {C['accent']};
+            }}
+            QPushButton:disabled {{
+                background: {C['surface']}; color: rgba(148,163,184,0.35);
                 border: 1px solid {C['border']};
             }}
         """
 
         for d in devices_sorted:
             row = QFrame()
+            row.setObjectName("deviceRow")
             row.setStyleSheet(f"""
-                QFrame {{
+                QFrame#deviceRow {{
                     background-color: {C['surface']};
                     border: 1px solid {C['border']};
-                    border-radius: 6px;
+                    border-radius: 9px;
                 }}
-                QFrame:hover {{
+                QFrame#deviceRow:hover {{
                     background-color: {C['surface_h']};
                     border: 1px solid {C['border_l']};
                 }}
             """)
             row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(14, 8, 10, 8)
+            row_layout.setContentsMargins(14, 9, 12, 9)
             row_layout.setSpacing(10)
 
-            name  = d.get("name", "?")
-            ip    = d.get("ip", "?")
+            name   = d.get("name", "?")
+            ip     = d.get("ip", "?")
             online = d.get("status") == "online"
             dot_c  = C["green"] if online else C["dim"]
 
-            dot = DotWidget(dot_c, 9)
+            dot = DotWidget(dot_c, 9, pulsing=online)
             row_layout.addWidget(dot)
 
+            info_col = QVBoxLayout()
+            info_col.setSpacing(1)
             name_lbl = QLabel(name)
-            name_lbl.setStyleSheet(f"color: {C['fg']}; font-size: 10pt; font-weight: 600;")
-            row_layout.addWidget(name_lbl)
+            name_lbl.setStyleSheet(f"color: {C['fg']}; font-size: 9.5pt; font-weight: 700;")
+            info_col.addWidget(name_lbl)
 
             ip_lbl = QLabel(ip)
-            ip_lbl.setStyleSheet(f"color: {C['dim']}; font-size: 9pt;")
-            row_layout.addWidget(ip_lbl)
+            ip_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+            ip_lbl.setToolTip("Klicken, um IP zu kopieren")
+            ip_lbl.setFont(QFont("Cascadia Code", 8.5))
+            ip_lbl.setStyleSheet(f"color: {C['dim']};")
+            ip_lbl.mousePressEvent = lambda ev, x=ip, l=ip_lbl: self._copy_device_ip(x, l)
+            info_col.addWidget(ip_lbl)
+            row_layout.addLayout(info_col)
 
             row_layout.addStretch()
 
-            # Status-Label
+            # Status-Pill
             init_txt = "Online" if online else "Offline"
             init_col = C["green"] if online else C["dim"]
             status_lbl = QLabel(init_txt)
-            status_lbl.setFixedWidth(70)
+            status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            status_lbl.setMinimumWidth(86)
             status_lbl.setStyleSheet(
-                f"color: {init_col}; font-size: 8pt; font-weight: 600;")
+                f"color: {init_col}; background-color: {_hex_rgba(init_col, 0.12)}; "
+                f"border-radius: 10px; padding: 3px 10px; font-size: 8pt; font-weight: 700;"
+            )
             row_layout.addWidget(status_lbl)
 
             # Buttons
@@ -3849,36 +4679,42 @@ class VPNApp(QMainWindow):
             is_fav = did in self._favorites
             star_col = C["yellow"] if is_fav else C["dim"]
             star_btn = QPushButton("★" if is_fav else "☆")
+            star_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             star_btn.setStyleSheet(f"""
                 QPushButton {{
                     background: transparent; color: {star_col};
-                    border: none; font-size: 13pt; padding: 0 4px;
+                    border: none; font-size: 13pt; padding: 0 6px; min-height: 22px;
                 }}
                 QPushButton:hover {{ color: {C['yellow']}; }}
             """)
-            star_btn.setToolTip("Favorit")
+            star_btn.setToolTip("Favorit umschalten")
             star_btn.clicked.connect(
                 lambda checked, x=did, b=star_btn: self._toggle_favorite(x, b))
             row_layout.addWidget(star_btn)
 
             if online:
-                b = QPushButton("RDP")
-                b.setStyleSheet(_btn_qss)
+                b = QPushButton("RDP verbinden")
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                b.setIcon(_vec_icon("monitor", C["accent"], 14))
+                b.setIconSize(QSize(14, 14))
+                b.setStyleSheet(_accent_btn_qss)
                 b.clicked.connect(
                     lambda checked, x=dip, n=dn, bl=btn_refs, sl=status_lbl:
                     self._on_rdp_with_user(x, n, bl, sl))
                 row_layout.addWidget(b)
                 btn_refs.append(b)
             else:
-                b1 = QPushButton("WoL")
+                b1 = QPushButton("Wecken")
+                b1.setCursor(Qt.CursorShape.PointingHandCursor)
                 b1.setStyleSheet(_btn_qss)
                 b1.clicked.connect(
                     lambda checked, x=did, n=dn, bl=btn_refs, sl=status_lbl:
                     self._on_wake(x, n, bl, sl))
                 row_layout.addWidget(b1)
 
-                b2 = QPushButton("WoL + RDP")
-                b2.setStyleSheet(_btn_qss)
+                b2 = QPushButton("Wecken & RDP")
+                b2.setCursor(Qt.CursorShape.PointingHandCursor)
+                b2.setStyleSheet(_accent_btn_qss)
                 b2.clicked.connect(
                     lambda checked, x=did, y=dip, n=dn, bl=btn_refs, sl=status_lbl:
                     self._on_wake_rdp(x, y, n, bl, sl))
@@ -3912,7 +4748,9 @@ class VPNApp(QMainWindow):
         try:
             status_lbl.setText(text)
             status_lbl.setStyleSheet(
-                f"color: {color}; font-size: 8pt; font-weight: 600;")
+                f"color: {color}; background-color: {_hex_rgba(color, 0.12)}; "
+                f"border-radius: 10px; padding: 3px 10px; font-size: 8pt; font-weight: 700;"
+            )
         except RuntimeError:
             pass
 
@@ -4250,7 +5088,7 @@ class VPNApp(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def _update_ping_label(self, text: str):
-        self.ping_label.setText(f"Ping: {text}")
+        self.ping_label.setText(text)
         if text == "---":
             self.ping_label.setStyleSheet(f"color: {C['red']};")
         else:
@@ -4317,7 +5155,7 @@ class VPNApp(QMainWindow):
     def _update_transfer_label(self, text: str):
         """Transfer-Stats Label aktualisieren (Main-Thread)."""
         self.transfer_label.setText(text)
-        self.transfer_label.show()
+        self.transfer_label.setStyleSheet(f"color: {C['fg']};")
         self._refresh_home_dashboard()
 
     # ── Zeitplan ────────────────────────────────────────────────────────────
@@ -4458,10 +5296,11 @@ class VPNApp(QMainWindow):
 
     def _update_ip_label(self, ip: str):
         if ip:
-            self.vpn_ip_label.setText(f"IP: {ip}")
-            self.vpn_ip_label.show()
+            self.vpn_ip_label.setText(ip)
+            self.vpn_ip_label.setStyleSheet(f"color: {C['accent']};")
         else:
-            self.vpn_ip_label.hide()
+            self.vpn_ip_label.setText("—")
+            self.vpn_ip_label.setStyleSheet(f"color: {C['dim']};")
 
     def _update_window_title(self, tunnel: Optional[str] = None):
         base = f"VPN Connect  v{APP_VERSION}"
@@ -4491,15 +5330,11 @@ class VPNApp(QMainWindow):
             pass
 
     def _toggle_history(self):
-        if self._history_visible:
-            self.history_frame.hide()
-            self.history_toggle.setText("›  Verbindungshistorie")
-            self._history_visible = False
-        else:
-            self.history_frame.show()
-            self.history_toggle.setText("⌄  Verbindungshistorie")
-            self._history_visible = True
-            self._refresh_history_ui()
+        if hasattr(self, "nav_stack"):
+            if self.nav_stack.currentIndex() == 1:
+                self._switch_page(0)
+            else:
+                self._switch_page(1)
 
     def _refresh_history_ui(self):
         """History-Liste neu aufbauen."""
@@ -4510,19 +5345,35 @@ class VPNApp(QMainWindow):
         try:
             hist = self._read_settings_file().get("history", [])
             if not hist:
-                lbl = QLabel("Kein Verlauf vorhanden.")
-                lbl.setStyleSheet(f"color: {C['dim']}; font-size: 9pt;")
+                lbl = QLabel("Noch keine VPN-Sitzungen aufgezeichnet.")
+                lbl.setStyleSheet(f"color: {C['dim']}; font-size: 9pt; padding: 10px 4px;")
+                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.history_list_layout.addWidget(lbl)
                 return
             for entry in hist:
                 d = entry.get("duration_s", 0)
                 h, m, s = d // 3600, (d % 3600) // 60, d % 60
-                text = (f"{entry.get('start','?')}  ·  "
-                        f"{entry.get('config','?')}  ·  "
-                        f"{h:02d}:{m:02d}:{s:02d}")
-                row = QLabel(text)
-                row.setStyleSheet(
-                    f"color: {C['dim']}; font-size: 9pt; padding: 4px 6px; border-radius: 3px;")
+                row = QFrame()
+                row.setStyleSheet(f"QFrame {{ background-color: {C['surface']}; border: 1px solid {C['border']}; border-radius: 7px; }}")
+                rl = QHBoxLayout(row)
+                rl.setContentsMargins(12, 7, 12, 7)
+                rl.setSpacing(10)
+
+                cfg_lbl = QLabel(entry.get("config", "?"))
+                cfg_lbl.setStyleSheet(f"color: {C['fg']}; font-size: 9pt; font-weight: 600;")
+                rl.addWidget(cfg_lbl, 1)
+
+                ts_lbl = QLabel(entry.get("start", "?"))
+                ts_lbl.setStyleSheet(f"color: {C['dim']}; font-size: 8.5pt;")
+                rl.addWidget(ts_lbl)
+
+                dur_lbl = QLabel(f"{h:02d}:{m:02d}:{s:02d}")
+                dur_lbl.setFont(QFont("Cascadia Code", 8.5, QFont.Weight.DemiBold))
+                dur_lbl.setStyleSheet(
+                    f"color: {C['accent']}; background-color: {_hex_rgba(C['accent'], 0.14)}; "
+                    f"border-radius: 8px; padding: 2px 8px;"
+                )
+                rl.addWidget(dur_lbl)
                 self.history_list_layout.addWidget(row)
         except Exception:
             pass
@@ -4594,17 +5445,16 @@ class VPNApp(QMainWindow):
         pw_edit.setStyleSheet(user_edit.styleSheet())
         layout.addRow(QLabel("Passwort:"), pw_edit)
 
-        chk_save = QCheckBox("Zugangsdaten merken")
+        chk_save = ToggleSwitch("Zugangsdaten merken")
         chk_save.setChecked(bool(saved_user or saved_pw))
-        chk_save.setStyleSheet(f"color: {C['dim']}; font-size: 9pt;")
         layout.addRow("", chk_save)
 
         btns = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         btns.button(QDialogButtonBox.StandardButton.Ok).setStyleSheet(
-            f"background: {C['accent']}; color: #fff; border-radius: 4px; padding: 6px 14px;")
+            f"background: {C['accent']}; color: #061014; font-weight: 700; border-radius: 6px; padding: 7px 14px;")
         btns.button(QDialogButtonBox.StandardButton.Cancel).setStyleSheet(
-            f"background: {C['surface']}; color: {C['fg']}; border-radius: 4px; padding: 6px 14px;")
+            f"background: {C['surface']}; color: {C['fg']}; border-radius: 6px; padding: 7px 14px;")
         btns.accepted.connect(dlg.accept)
         btns.rejected.connect(dlg.reject)
         layout.addRow(btns)
@@ -4631,6 +5481,7 @@ class VPNApp(QMainWindow):
             self._rdp_passwords.pop(device_name, None)
 
         self._save_settings()
+        self._refresh_rdp_creds_ui()
         return user or None, pw or None
 
     # ── System Tray ───────────────────────────────────────────────────────
