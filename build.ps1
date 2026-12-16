@@ -1,4 +1,4 @@
-﻿# VPN_Connect Build-Skript
+# VPN_Connect Build-Skript
 # Baut die EXE mit korrektem runtime_tmpdir (umgeht AppLocker DLL-Blockierung)
 
 Write-Host "=== VPN_Connect Build ===" -ForegroundColor Cyan
@@ -49,7 +49,7 @@ if ($LASTEXITCODE -eq 0) {
 
     if ($iscc) {
         Write-Host "`nErstelle Installer mit Inno Setup..." -ForegroundColor Cyan
-        & $iscc /DAppVersion="6.0.4" (Join-Path $PSScriptRoot "VPN_Connect.iss")
+        & $iscc /DAppVersion="6.0.6" (Join-Path $PSScriptRoot "VPN_Connect.iss")
         if ($LASTEXITCODE -eq 0) {
             $setupPath = Join-Path $PSScriptRoot "dist\VPN_Connect_Setup.exe"
             $setupSize = [math]::Round((Get-Item $setupPath).Length / 1MB, 1)

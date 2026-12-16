@@ -2,7 +2,7 @@
 ; Inno Setup Script für VPN Connect
 
 #ifndef AppVersion
-  #define AppVersion "6.0.4"
+  #define AppVersion "6.0.6"
 #endif
 
 [Setup]

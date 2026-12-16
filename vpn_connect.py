@@ -35,11 +35,18 @@ from PyQt6.QtGui import (
     QPen, QBrush, QLinearGradient, QKeySequence, QShortcut, QPolygonF,
 )
 
+def make_font(family: str, size: float, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
+    """QFont mit (auch gebrochener) Punktgröße – QFont() akzeptiert im Konstruktor nur int."""
+    f = QFont(family)
+    f.setPointSizeF(float(size))
+    f.setWeight(weight)
+    return f
+
 # =============================================================================
 #  KONFIGURATION
 # =============================================================================
 
-APP_VERSION = "6.0.4"
+APP_VERSION = "6.0.6"
 APP_EXE_NAME = "VPN_Connect.exe"
 GITHUB_REPO = "JonasHofer01/VPN-Connect"   # owner/repo
 
@@ -2317,7 +2324,7 @@ class VPNApp(QMainWindow):
             t = QLabel(title_txt)
             t.setStyleSheet(f"color: {C['dim']}; font-size: 7.5pt; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;")
             v = QLabel(init_val)
-            v.setFont(QFont("Cascadia Code", 9.5, QFont.Weight.DemiBold))
+            v.setFont(make_font("Cascadia Code", 9.5, QFont.Weight.DemiBold))
             v.setStyleSheet(f"color: {C['dim']};")
             cl.addWidget(t)
             cl.addWidget(v)
@@ -2566,7 +2573,7 @@ class VPNApp(QMainWindow):
 
         hist_top = QHBoxLayout()
         hist_lbl = QLabel("Verbindungshistorie")
-        hist_lbl.setFont(QFont("Segoe UI Variable Text", 10.5, QFont.Weight.DemiBold))
+        hist_lbl.setFont(make_font("Segoe UI Variable Text", 10.5, QFont.Weight.DemiBold))
         hist_top.addWidget(hist_lbl)
         hist_top.addStretch()
         btn_clear_hist = _make_btn("Verlauf leeren", C["surface"], C["red"], C["surface_h"], icon_kind="trash")
@@ -2598,7 +2605,7 @@ class VPNApp(QMainWindow):
         log_top = QHBoxLayout()
         log_top.setSpacing(8)
         log_lbl = QLabel("Live-Protokoll")
-        log_lbl.setFont(QFont("Segoe UI Variable Text", 10.5, QFont.Weight.DemiBold))
+        log_lbl.setFont(make_font("Segoe UI Variable Text", 10.5, QFont.Weight.DemiBold))
         log_top.addWidget(log_lbl)
 
         self.chk_log_errors = ToggleSwitch("Nur Warnungen & Fehler")
@@ -2723,7 +2730,7 @@ class VPNApp(QMainWindow):
             vl.setContentsMargins(18, 16, 18, 16)
             vl.setSpacing(12)
             th = QLabel(title_txt)
-            th.setFont(QFont("Segoe UI Variable Text", 10.5, QFont.Weight.Bold))
+            th.setFont(make_font("Segoe UI Variable Text", 10.5, QFont.Weight.Bold))
             th.setStyleSheet(f"color: {C['fg']};")
             vl.addWidget(th)
             if subtitle_txt:
@@ -4651,7 +4658,7 @@ class VPNApp(QMainWindow):
             ip_lbl = QLabel(ip)
             ip_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
             ip_lbl.setToolTip("Klicken, um IP zu kopieren")
-            ip_lbl.setFont(QFont("Cascadia Code", 8.5))
+            ip_lbl.setFont(make_font("Cascadia Code", 8.5))
             ip_lbl.setStyleSheet(f"color: {C['dim']};")
             ip_lbl.mousePressEvent = lambda ev, x=ip, l=ip_lbl: self._copy_device_ip(x, l)
             info_col.addWidget(ip_lbl)
@@ -5368,7 +5375,7 @@ class VPNApp(QMainWindow):
                 rl.addWidget(ts_lbl)
 
                 dur_lbl = QLabel(f"{h:02d}:{m:02d}:{s:02d}")
-                dur_lbl.setFont(QFont("Cascadia Code", 8.5, QFont.Weight.DemiBold))
+                dur_lbl.setFont(make_font("Cascadia Code", 8.5, QFont.Weight.DemiBold))
                 dur_lbl.setStyleSheet(
                     f"color: {C['accent']}; background-color: {_hex_rgba(C['accent'], 0.14)}; "
                     f"border-radius: 8px; padding: 2px 8px;"
