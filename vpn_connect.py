@@ -2,6 +2,7 @@ import subprocess
 import time
 import socket
 import os
+import re
 import sys
 import ctypes
 import signal
@@ -16,8 +17,12 @@ import ipaddress
 import datetime
 import zipfile
 import shutil
+import functools
+import secrets
+import ssl
 from typing import Optional, List, Tuple
 from urllib import request, error
+from urllib.parse import quote, urlparse
 
 import ctypes.wintypes as wt
 
@@ -46,7 +51,7 @@ def make_font(family: str, size: float, weight: QFont.Weight = QFont.Weight.Norm
 #  KONFIGURATION
 # =============================================================================
 
-APP_VERSION = "6.0.6"
+APP_VERSION = "6.1.1"
 APP_EXE_NAME = "VPN_Connect.exe"
 GITHUB_REPO = "JonasHofer01/VPN-Connect"   # owner/repo
 
@@ -184,6 +189,306 @@ def _dpapi_unprotect(token: str) -> str:
 
 
 # =============================================================================
+#  VALIDIERUNG & SICHERE HILFSFUNKTIONEN
+# =============================================================================
+
+_TUNNEL_NAME_RE = re.compile(r"^[A-Za-z0-9_=+.\-]{1,32}$")
+_HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*$")
+_SCRIPT_DIRECTIVE_RE = re.compile(
+    r"^\s*(PreUp|PostUp|PreDown|PostDown)\s*=", re.IGNORECASE | re.MULTILINE)
+_ASSET_NAME_RE = re.compile(r"^[A-Za-z0-9._\- ]{1,100}\.exe$")
+
+# Nur diese Hosts liefern GitHub-Release-Dateien aus (inkl. Weiterleitung auf das CDN)
+_UPDATE_HOSTS = frozenset({
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+})
+_MAX_API_BYTES = 5 * 1024 * 1024
+_MAX_UPDATE_BYTES = 300 * 1024 * 1024
+_MAX_CONF_BYTES = 64 * 1024
+
+
+def _make_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    try:
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    except Exception:
+        pass
+    return ctx
+
+
+_SSL_CTX = _make_ssl_context()
+
+
+class _NoRedirect(request.HTTPRedirectHandler):
+    """Verhindert, dass Bearer-Tokens per Redirect an fremde Hosts weitergereicht werden."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_NO_REDIRECT_OPENER = request.build_opener(
+    _NoRedirect, request.HTTPSHandler(context=_SSL_CTX))
+
+
+def _is_valid_tunnel_name(name: str) -> bool:
+    """WireGuard erlaubt nur [A-Za-z0-9_=+.-], max. 32 Zeichen."""
+    return bool(_TUNNEL_NAME_RE.match(name or ""))
+
+
+def _is_valid_host(host: str) -> bool:
+    host = (host or "").strip()
+    if not host:
+        return False
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return bool(_HOSTNAME_RE.match(host))
+
+
+def _is_valid_rdp_target(target: str) -> bool:
+    """IP/Hostname, optional mit :Port (verhindert Argument-/Datei-Injection)."""
+    target = (target or "").strip()
+    if not target:
+        return False
+    if _is_valid_host(target):
+        return True
+    host, sep, port = target.rpartition(":")
+    return (bool(sep) and port.isdigit() and 0 < int(port) < 65536
+            and ":" not in host and _is_valid_host(host))
+
+
+def _is_http_url(url: str) -> bool:
+    try:
+        u = urlparse(url or "")
+    except ValueError:
+        return False
+    return u.scheme in ("http", "https") and bool(u.hostname)
+
+
+def _warn_if_cleartext_public(url: str) -> None:
+    try:
+        u = urlparse(url)
+        if u.scheme != "http" or not u.hostname:
+            return
+        ip = ipaddress.ip_address(u.hostname)
+        if not (ip.is_private or ip.is_loopback or ip.is_link_local):
+            log("UpSnap: Unverschlüsselte HTTP-Verbindung zu einer öffentlichen Adresse – "
+                "Zugangsdaten würden im Klartext übertragen.", "warning")
+    except ValueError:
+        pass  # Hostname statt IP – nicht bewertbar
+
+
+def _ps_quote(value: str) -> str:
+    """PowerShell-Literal in einfachen Anführungszeichen (keine Variablen-/Befehlsexpansion)."""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _clean_tag(tag: str) -> str:
+    return re.sub(r"[^0-9A-Za-z.\-+_]", "", str(tag or ""))[:32]
+
+
+def _safe_asset_name(name: str, fallback: str = "VPN_Connect_update.exe") -> str:
+    base = os.path.basename(str(name or "").replace("\\", "/"))
+    return base if _ASSET_NAME_RE.match(base) else fallback
+
+
+def _is_trusted_update_url(url: str, require_repo_path: bool = False) -> bool:
+    try:
+        u = urlparse(url or "")
+    except ValueError:
+        return False
+    host = (u.hostname or "").lower()
+    if u.scheme != "https" or host not in _UPDATE_HOSTS or u.username or u.password:
+        return False
+    if require_repo_path:
+        return (host == "github.com" and
+                u.path.lower().startswith(f"/{GITHUB_REPO.lower()}/releases/download/"))
+    return True
+
+
+def _validate_config_file(path: str) -> Tuple[bool, str]:
+    """Prüft eine WireGuard-Konfiguration vor der Installation als Dienst."""
+    if not path or path.startswith("\\\\"):
+        return False, "Konfiguration muss auf einem lokalen Laufwerk liegen (kein UNC-Pfad)."
+    if not os.path.isfile(path):
+        return False, f"Konfigurationsdatei nicht gefunden: {path}"
+    if path.endswith(".conf.dpapi"):
+        return True, ""          # von WireGuard selbst verschlüsselt und verwaltet
+    try:
+        if os.path.getsize(path) > _MAX_CONF_BYTES:
+            return False, "Konfigurationsdatei ist unplausibel groß – abgebrochen."
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            content = f.read()
+    except OSError as e:
+        return False, f"Konfiguration nicht lesbar: {e}"
+    m = _SCRIPT_DIRECTIVE_RE.search(content)
+    if m:
+        return False, (f"Die Konfiguration enthält '{m.group(1)}'-Skripte und wird aus "
+                       f"Sicherheitsgründen nicht automatisch als Dienst installiert.")
+    return True, ""
+
+
+# ── Windows-Dienststatus ohne Subprozess (schnell, kein UI-Ruckeln) ───────────
+
+class _SERVICE_STATUS(ctypes.Structure):
+    _fields_ = [("dwServiceType", wt.DWORD), ("dwCurrentState", wt.DWORD),
+                ("dwControlsAccepted", wt.DWORD), ("dwWin32ExitCode", wt.DWORD),
+                ("dwServiceSpecificExitCode", wt.DWORD), ("dwCheckPoint", wt.DWORD),
+                ("dwWaitHint", wt.DWORD)]
+
+
+class _CREDENTIALW(ctypes.Structure):
+    _fields_ = [("Flags", wt.DWORD), ("Type", wt.DWORD),
+                ("TargetName", wt.LPWSTR), ("Comment", wt.LPWSTR),
+                ("LastWritten", wt.FILETIME), ("CredentialBlobSize", wt.DWORD),
+                ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
+                ("Persist", wt.DWORD), ("AttributeCount", wt.DWORD),
+                ("Attributes", ctypes.c_void_p), ("TargetAlias", wt.LPWSTR),
+                ("UserName", wt.LPWSTR)]
+
+
+_ADVAPI = None
+
+
+def _advapi():
+    global _ADVAPI
+    if _ADVAPI is None:
+        a = ctypes.WinDLL("advapi32", use_last_error=True)
+        a.OpenSCManagerW.argtypes = [wt.LPCWSTR, wt.LPCWSTR, wt.DWORD]
+        a.OpenSCManagerW.restype = ctypes.c_void_p
+        a.OpenServiceW.argtypes = [ctypes.c_void_p, wt.LPCWSTR, wt.DWORD]
+        a.OpenServiceW.restype = ctypes.c_void_p
+        a.QueryServiceStatus.argtypes = [ctypes.c_void_p, ctypes.POINTER(_SERVICE_STATUS)]
+        a.QueryServiceStatus.restype = wt.BOOL
+        a.CloseServiceHandle.argtypes = [ctypes.c_void_p]
+        a.CloseServiceHandle.restype = wt.BOOL
+        a.CredWriteW.argtypes = [ctypes.POINTER(_CREDENTIALW), wt.DWORD]
+        a.CredWriteW.restype = wt.BOOL
+        a.CredDeleteW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD]
+        a.CredDeleteW.restype = wt.BOOL
+        _ADVAPI = a
+    return _ADVAPI
+
+
+def _scm_service_state(service_name: str) -> Optional[str]:
+    """RUNNING / STOPPED / UNKNOWN, '' wenn der Dienst nicht existiert,
+    None wenn die API nicht nutzbar ist (→ Fallback auf 'sc query')."""
+    if sys.platform != "win32":
+        return None
+    try:
+        a = _advapi()
+        scm = a.OpenSCManagerW(None, None, 0x0001)           # SC_MANAGER_CONNECT
+        if not scm:
+            return None
+        try:
+            svc = a.OpenServiceW(scm, service_name, 0x0004)  # SERVICE_QUERY_STATUS
+            if not svc:
+                return "" if ctypes.get_last_error() == 1060 else None  # DOES_NOT_EXIST
+            try:
+                st = _SERVICE_STATUS()
+                if not a.QueryServiceStatus(svc, ctypes.byref(st)):
+                    return None
+                if st.dwCurrentState == 4:
+                    return "RUNNING"
+                if st.dwCurrentState == 1:
+                    return "STOPPED"
+                return "UNKNOWN"
+            finally:
+                a.CloseServiceHandle(svc)
+        finally:
+            a.CloseServiceHandle(scm)
+    except Exception:
+        return None
+
+
+# ── Anmeldedaten für RDP ohne Passwort in der Kommandozeile ───────────────────
+
+def _cred_write(target: str, username: str, password: str) -> bool:
+    """Schreibt einen Eintrag in den Windows-Tresor (wie 'cmdkey /add', aber ohne
+    dass das Passwort in der Prozess-Kommandozeile auftaucht)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        a = _advapi()
+        blob = password.encode("utf-16-le")
+        buf = ctypes.create_string_buffer(blob, len(blob))
+        cred = _CREDENTIALW()
+        cred.Type = 2                      # CRED_TYPE_DOMAIN_PASSWORD (wie cmdkey)
+        cred.TargetName = target
+        cred.CredentialBlobSize = len(blob)
+        cred.CredentialBlob = ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte))
+        cred.Persist = 2                   # CRED_PERSIST_LOCAL_MACHINE (wie cmdkey)
+        cred.UserName = username
+        ok = bool(a.CredWriteW(ctypes.byref(cred), 0))
+        ctypes.memset(buf, 0, len(blob))
+        return ok
+    except Exception:
+        return False
+
+
+def _cred_remove(target: str) -> None:
+    try:
+        if sys.platform == "win32" and _advapi().CredDeleteW(target, 2, 0):
+            return
+    except Exception:
+        pass
+    try:
+        _run_silent(["cmdkey", f"/delete:{target}"], capture_output=True, timeout=10)
+    except Exception:
+        pass
+
+
+# ── Dateirechte & Admin-only Arbeitsverzeichnis ───────────────────────────────
+
+def _restrict_file_acl(path: str, container: bool = False) -> bool:
+    """Beschränkt eine Datei/einen Ordner auf SYSTEM + Administratoren (best effort)."""
+    if sys.platform != "win32":
+        return False
+    suffix = "(OI)(CI)F" if container else "F"
+    try:
+        r = _run_silent(["icacls", path, "/inheritance:r", "/grant:r",
+                         f"*S-1-5-18:{suffix}", f"*S-1-5-32-544:{suffix}"],
+                        capture_output=True, timeout=10)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def _secure_work_dir_path() -> str:
+    return os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"),
+                        "VPN_Connect", "work")
+
+
+_secure_dir_ok: Optional[str] = None
+
+
+def _secure_work_dir() -> str:
+    """Arbeitsverzeichnis, das nur Administratoren beschreiben dürfen. Update-Dateien
+    und Skripte liegen hier statt in %TEMP% – dort könnte ein nicht erhöhter Prozess
+    sie zwischen Prüfung und (erhöhter) Ausführung austauschen."""
+    global _secure_dir_ok
+    if _secure_dir_ok and os.path.isdir(_secure_dir_ok):
+        return _secure_dir_ok
+    path = _secure_work_dir_path()
+    try:
+        os.makedirs(path, exist_ok=True)
+        if sys.platform != "win32" or _restrict_file_acl(path, container=True):
+            _secure_dir_ok = path
+            return path
+        logger.warning("ACL für Arbeitsverzeichnis konnte nicht gesetzt werden – nutze %TEMP%.")
+    except Exception as e:
+        logger.warning(f"Arbeitsverzeichnis nicht verfügbar: {e}")
+    return os.environ.get("TEMP", _base_dir)
+
+
+# =============================================================================
 #  ADMIN
 # =============================================================================
 
@@ -218,39 +523,49 @@ def run_as_admin() -> bool:
 #  HILFSFUNKTIONEN
 # =============================================================================
 
+_EXE_CACHE: dict = {}
+
+
 def _resolve_executable(name: str) -> str:
-    """Sucht den Pfad zur Executable. Erweitert fuer System- (inkl. Sysnative) und WireGuard-Pfade."""
+    """Löst Programmnamen bevorzugt in vertrauenswürdigen Systemordnern auf.
+    Die App läuft mit Administratorrechten: ein Treffer im PATH oder im aktuellen
+    Verzeichnis darf deshalb nie Vorrang vor System32 / WireGuard haben."""
     if not name:
         return ""
     if os.path.isabs(name):
         return name
-    
-    # 1. Standard-Suche via PATH (shutil.which)
-    found = shutil.which(name)
-    if found:
-        return found
+    cached = _EXE_CACHE.get(name)
+    if cached:
+        return cached
 
-    # 2. Bekannte System-Verzeichnisse als Fallback durchsuchen (inkl. x64/x86 Weichen)
     sys_root = os.environ.get("SystemRoot", "C:\\Windows")
     prog_files = os.environ.get("ProgramFiles", "C:\\Program Files")
     prog_files_x86 = os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)")
-    
-    stem = name.lower()
-    if not stem.endswith(".exe"):
-        stem += ".exe"
 
-    candidates = [
-        os.path.join(sys_root, "System32", stem),
-        os.path.join(sys_root, "Sysnative", stem), # Ermöglicht 32-bit Apps Zugriff auf 64-bit Tools
-        os.path.join(sys_root, "System32", "WindowsPowerShell", "v1.0", stem),
-        os.path.join(prog_files, "WireGuard", stem),
-        os.path.join(prog_files_x86, "WireGuard", stem),
+    stem = name if name.lower().endswith(".exe") else name + ".exe"
+    trusted_dirs = [
+        os.path.join(sys_root, "System32"),
+        os.path.join(sys_root, "Sysnative"),   # 32-bit Prozess → 64-bit Tools
+        os.path.join(sys_root, "System32", "WindowsPowerShell", "v1.0"),
+        sys_root,
+        os.path.join(prog_files, "WireGuard"),
+        os.path.join(prog_files_x86, "WireGuard"),
     ]
-
-    for p in candidates:
-        if os.path.exists(p):
+    for d in trusted_dirs:
+        p = os.path.join(d, stem)
+        if os.path.isfile(p):
+            _EXE_CACHE[name] = p
             return p
-            
+
+    # Letzter Ausweg: PATH – aber niemals Treffer aus dem Arbeits- oder Programmordner
+    found = shutil.which(name)
+    if found:
+        found_dir = os.path.normcase(os.path.dirname(os.path.abspath(found)))
+        blocked = {os.path.normcase(os.getcwd()), os.path.normcase(_base_dir)}
+        if found_dir not in blocked:
+            _EXE_CACHE[name] = found
+            return found
+        logger.warning(f"PATH-Treffer für '{name}' im Programm-/Arbeitsordner ignoriert: {found}")
     return name
 
 
@@ -329,7 +644,12 @@ def collect_all_configs() -> List[Tuple[str, str]]:
 
 
 def _service_state(tunnel_name: str) -> str:
+    if not _is_valid_tunnel_name(tunnel_name):
+        return ""
     sn = f"WireGuardTunnel${tunnel_name}"
+    fast = _scm_service_state(sn)
+    if fast is not None:
+        return fast
     try:
         r = _run_silent(["sc", "query", sn],
                         capture_output=True, text=True, timeout=5)
@@ -451,21 +771,39 @@ def _dialog_dismisser_loop():
     WM_COMMAND  = 0x0111
     IDOK        = 1
 
-    BAD_TITLES  = {"Fehler", "Error", "WireGuard", "Tunnel Error"}
+    BAD_TITLES      = {"Fehler", "Error", "WireGuard", "Tunnel Error"}
+    DIALOG_CLASSES  = ("#32770", "TaskManagerWindow")
 
-    def _get_proc_name(hwnd: int) -> str:
+    # Nur das echte WireGuard aus dem Programmordner darf Dialoge „geschlossen“ bekommen
+    wg_dirs = tuple(
+        os.path.normcase(os.path.join(d, "WireGuard") + os.sep)
+        for d in {os.environ.get(k) for k in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")}
+        if d)
+
+    # Puffer einmalig anlegen (statt pro Fenster und Durchlauf)
+    cls_buf   = ctypes.create_unicode_buffer(64)
+    title_buf = ctypes.create_unicode_buffer(256)
+    path_buf  = ctypes.create_unicode_buffer(1024)
+    found: list = []
+
+    def _is_wireguard(hwnd: int) -> bool:
         pid = wt.DWORD(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if not pid.value:
-            return ""
+            return False
         h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED, False, pid.value)
         if not h:
-            return ""
-        buf   = ctypes.create_unicode_buffer(512)
-        size  = wt.DWORD(512)
-        kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size))
-        kernel32.CloseHandle(h)
-        return os.path.basename(buf.value).lower()
+            return False
+        try:
+            size = wt.DWORD(len(path_buf))
+            if not kernel32.QueryFullProcessImageNameW(h, 0, path_buf, ctypes.byref(size)):
+                return False
+            full = os.path.normcase(path_buf.value)
+        finally:
+            kernel32.CloseHandle(h)
+        if not full.endswith(os.sep + "wireguard.exe"):
+            return False
+        return full.startswith(wg_dirs) if wg_dirs else True
 
     def _close_hwnd(hwnd: int):
         btn = user32.FindWindowExW(hwnd, None, "Button", None)
@@ -474,43 +812,42 @@ def _dialog_dismisser_loop():
         user32.PostMessageW(hwnd, WM_COMMAND, IDOK, 0)
         user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
 
+    def _cb(hwnd: int, lparam: int) -> bool:
+        # Günstige Prüfungen zuerst: Sichtbarkeit → Fensterklasse → erst dann Prozess öffnen.
+        # (Vorher wurde für JEDES sichtbare Fenster fünfmal pro Sekunde ein Prozess-Handle geöffnet.)
+        try:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            if not user32.GetClassNameW(hwnd, cls_buf, 64):
+                return True
+            cls = cls_buf.value
+            if cls not in DIALOG_CLASSES:
+                return True
+            if cls == "TaskManagerWindow":
+                user32.GetWindowTextW(hwnd, title_buf, 256)
+                if title_buf.value not in BAD_TITLES:
+                    return True
+            if _is_wireguard(hwnd):
+                found.append(hwnd)
+        except Exception:
+            pass
+        return True
+
+    enum_cb = WNDENUMPROC(_cb)      # Referenz halten, sonst wird der Callback freigegeben
+
     try:
         while not _dismiss_stop.is_set():
             try:
-                found: list[int] = []
-
-                def _cb(hwnd: int, lparam: int) -> bool:
-                    title_buf = ctypes.create_unicode_buffer(256)
-                    cls_buf = ctypes.create_unicode_buffer(256)
-                    user32.GetWindowTextW(hwnd, title_buf, 256)
-                    user32.GetClassNameW(hwnd, cls_buf, 256)
-                    title = title_buf.value
-                    cls = cls_buf.value
-
-                    if not user32.IsWindowVisible(hwnd):
-                        return True
-
-                    proc_name = _get_proc_name(hwnd)
-                    if proc_name == "wireguard.exe":
-                        if cls == "#32770":
-                            found.append(hwnd)
-                            return True
-                        if title in BAD_TITLES and cls in ("#32770", "TaskManagerWindow"):
-                            found.append(hwnd)
-                    return True
-
-                user32.EnumWindows(WNDENUMPROC(_cb), 0)
-
-                for hwnd in found:
-                    title_buf = ctypes.create_unicode_buffer(256)
+                found.clear()
+                user32.EnumWindows(enum_cb, 0)
+                for hwnd in list(found):
                     user32.GetWindowTextW(hwnd, title_buf, 256)
                     log(f"WireGuard-Dialog geschlossen: '{title_buf.value}'")
                     _close_hwnd(hwnd)
                     time.sleep(0.3)
-
             except Exception:
                 pass
-            time.sleep(0.2)
+            _dismiss_stop.wait(0.25)
     finally:
         _dismiss_stop.clear()
         _dismiss_running = False
@@ -537,6 +874,14 @@ def connect_vpn(config_path: Optional[str]) -> Optional[str]:
     tn = extract_tunnel_name(config_path)
     sn = f"WireGuardTunnel${tn}"
     log(f"Tunnel: {tn}")
+
+    if not _is_valid_tunnel_name(tn):
+        log(f"Ungültiger Tunnelname '{tn}' (erlaubt: A-Z a-z 0-9 _ = + . -, max. 32 Zeichen).", "error")
+        return None
+    cfg_ok, cfg_msg = _validate_config_file(config_path)
+    if not cfg_ok:
+        log(cfg_msg, "error")
+        return None
 
     _start_dialog_dismisser()
 
@@ -588,6 +933,9 @@ def disconnect_vpn(config_path: str) -> None:
         return
     tn = extract_tunnel_name(config_path)
     sn = f"WireGuardTunnel${tn}"
+    if not _is_valid_tunnel_name(tn):
+        log(f"Ungültiger Tunnelname '{tn}' – Trennen übersprungen.", "warning")
+        return
 
     _start_dialog_dismisser()
 
@@ -632,6 +980,11 @@ def disconnect_vpn(config_path: str) -> None:
 class UpSnapClient:
     def __init__(self, base_url: str, user: str = "", pw: str = ""):
         self.base_url = base_url.rstrip("/")
+        if not _is_http_url(self.base_url):
+            log("UpSnap: Ungültige Server-URL (nur http/https erlaubt).", "error")
+            self.base_url = ""
+        else:
+            _warn_if_cleartext_public(self.base_url)
         self.token: Optional[str] = None
         self._user = user
         self._pw = pw
@@ -642,6 +995,8 @@ class UpSnapClient:
 
     def _req(self, method: str, path: str, data: Optional[dict] = None,
              silent: bool = False) -> Optional[dict]:
+        if not self.base_url:
+            return None
         url = f"{self.base_url}{path}"
         hdr = {"Content-Type": "application/json"}
         if self.token:
@@ -649,9 +1004,13 @@ class UpSnapClient:
         body = json.dumps(data).encode("utf-8") if data else None
         r = request.Request(url, data=body, headers=hdr, method=method)
         try:
-            with request.urlopen(r, timeout=10) as resp:
+            # Kein automatisches Redirect-Following: das Bearer-Token bliebe sonst im Header
+            with _NO_REDIRECT_OPENER.open(r, timeout=10) as resp:
                 self._last_status = resp.status
-                return json.loads(resp.read().decode("utf-8"))
+                raw = resp.read(_MAX_API_BYTES + 1)
+                if len(raw) > _MAX_API_BYTES:
+                    raise ValueError("Antwort zu groß")
+                return json.loads(raw.decode("utf-8"))
         except error.HTTPError as e:
             self._last_status = e.code
             if not silent:
@@ -703,7 +1062,10 @@ class UpSnapClient:
         return r.get("items", [])
 
     def wake(self, did: str) -> bool:
-        r = self._req("GET", f"/api/upsnap/wake/{did}")
+        if not re.fullmatch(r"[A-Za-z0-9_\-]{1,64}", str(did or "")):
+            log("UpSnap: Ungültige Geräte-ID – WoL abgebrochen.", "error")
+            return False
+        r = self._req("GET", f"/api/upsnap/wake/{quote(str(did), safe='')}")
         if r is not None:
             log("WoL gesendet.")
             return True
@@ -718,18 +1080,18 @@ _active_config: Optional[str] = None
 
 
 def _cleanup_temp_rdp():
-    temp = os.environ.get("TEMP", "")
-    if not temp:
-        return
-    try:
-        for f in os.listdir(temp):
-            if f.startswith("_vpn_") and f.endswith(".rdp"):
-                try:
-                    os.remove(os.path.join(temp, f))
-                except OSError:
-                    pass
-    except OSError:
-        pass
+    for folder in (os.environ.get("TEMP", ""), _secure_work_dir_path()):
+        if not folder or not os.path.isdir(folder):
+            continue
+        try:
+            for f in os.listdir(folder):
+                if f.startswith("_vpn_") and f.endswith(".rdp"):
+                    try:
+                        os.remove(os.path.join(folder, f))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
 
 
 def _safe_rdp_filename(name: str) -> str:
@@ -871,10 +1233,10 @@ def check_for_update(raise_on_error: bool = False) -> Optional[dict]:
     try:
         req = request.Request(api, headers={"Accept": "application/vnd.github+json",
                                             "User-Agent": "VPN-Connect-Updater"})
-        with request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        with request.urlopen(req, timeout=10, context=_SSL_CTX) as resp:
+            data = json.loads(resp.read(_MAX_API_BYTES).decode("utf-8"))
 
-        remote_tag = data.get("tag_name", "")
+        remote_tag = _clean_tag(data.get("tag_name", ""))
         if not remote_tag:
             return None
 
@@ -882,7 +1244,20 @@ def check_for_update(raise_on_error: bool = False) -> Optional[dict]:
             log(f"Kein Update (lokal={APP_VERSION}, remote={remote_tag}).")
             return None
 
-        exe_asset, sha_asset = _select_update_assets(data.get("assets", []))
+        assets = [a for a in data.get("assets", []) if isinstance(a, dict)]
+        exe_asset, sha_asset = _select_update_assets(assets)
+
+        # Nur Dateien aus dem eigenen Repository (https, GitHub-Hosts) sind zulässig
+        if exe_asset and not _is_trusted_update_url(
+                str(exe_asset.get("browser_download_url", "")), require_repo_path=True):
+            log("Update-Asset hat keine vertrauenswürdige Download-URL – Update abgebrochen.", "error")
+            if raise_on_error:
+                raise ValueError("Download-URL des Updates ist nicht vertrauenswürdig.")
+            return None
+        if sha_asset and not _is_trusted_update_url(
+                str(sha_asset.get("browser_download_url", "")), require_repo_path=True):
+            log("SHA256-Asset hat keine vertrauenswürdige URL – ignoriert.", "warning")
+            sha_asset = None
 
         if exe_asset:
             sha_hex = None
@@ -904,7 +1279,7 @@ def check_for_update(raise_on_error: bool = False) -> Optional[dict]:
                 "tag": remote_tag,
                 "url": exe_asset["browser_download_url"],
                 "size": exe_asset.get("size", 0),
-                "name": exe_asset["name"],
+                "name": _safe_asset_name(exe_asset.get("name", "")),
                 "sha": sha_hex,
             }
         else:
@@ -927,9 +1302,11 @@ def check_for_update(raise_on_error: bool = False) -> Optional[dict]:
 
 def _fetch_sha256(url: str) -> str:
     """Liest ein SHA256-File und gibt den Hex-String zurück."""
+    if not _is_trusted_update_url(url):
+        raise ValueError("Unzulässige SHA256-URL.")
     req = request.Request(url, headers={"User-Agent": "VPN-Connect-Updater"})
-    with request.urlopen(req, timeout=10) as resp:
-        txt = resp.read().decode("utf-8", errors="ignore")
+    with request.urlopen(req, timeout=10, context=_SSL_CTX) as resp:
+        txt = resp.read(4096).decode("utf-8", errors="ignore")
     first = txt.strip().split()[0]
     if len(first) >= 64 and all(c in "0123456789abcdefABCDEF" for c in first[:64]):
         return first[:64].lower()
@@ -938,54 +1315,74 @@ def _fetch_sha256(url: str) -> str:
 
 def download_update(url: str, dest: str, progress_cb=None,
                     expected_size: int = 0, expected_sha: Optional[str] = None) -> bool:
+    part = f"{dest}.{secrets.token_hex(4)}.part"
     try:
+        if not _is_trusted_update_url(url, require_repo_path=True):
+            log("Update-URL ist nicht vertrauenswürdig – Download abgebrochen.", "error")
+            return False
+        if not expected_sha:
+            log("Kein Hash angegeben – Sicherheitscheck schlägt fehl.", "error")
+            return False
+        if expected_size and expected_size > _MAX_UPDATE_BYTES:
+            log(f"Update unplausibel groß ({expected_size} Bytes) – abgebrochen.", "error")
+            return False
+
         os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
         req = request.Request(url, headers={
             "User-Agent": "VPN-Connect-Updater",
             "Accept": "application/octet-stream"
         })
-        with request.urlopen(req, timeout=60) as resp:
-            total = int(resp.headers.get("Content-Length", 0))
+        with request.urlopen(req, timeout=60, context=_SSL_CTX) as resp:
+            # Nach Weiterleitungen (GitHub → CDN) muss das Ziel weiterhin ein GitHub-Host sein
+            if not _is_trusted_update_url(resp.geturl()):
+                log(f"Weiterleitung auf unzulässigen Host: {urlparse(resp.geturl()).hostname}", "error")
+                return False
+            total = int(resp.headers.get("Content-Length", 0) or 0)
+            if total > _MAX_UPDATE_BYTES:
+                log(f"Update unplausibel groß ({total} Bytes) – abgebrochen.", "error")
+                return False
             done = 0
             hasher = hashlib.sha256()
-            with open(dest, "wb") as f:
+            fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+            with os.fdopen(fd, "wb") as f:
                 while True:
                     chunk = resp.read(65536)
                     if not chunk:
                         break
-                    f.write(chunk)
                     done += len(chunk)
+                    if done > _MAX_UPDATE_BYTES:
+                        raise ValueError("Download überschreitet das Größenlimit")
+                    f.write(chunk)
                     hasher.update(chunk)
                     if progress_cb:
                         progress_cb(done, total)
+
         if expected_size and done != expected_size:
             log(f"Download-Größe stimmt nicht ({done} != {expected_size})", "error")
-            if os.path.exists(dest):
-                os.remove(dest)
             return False
 
         file_sha = hasher.hexdigest()
-        if expected_sha and file_sha.lower() != expected_sha.lower():
+        if file_sha.lower() != expected_sha.lower():
             log(f"SHA256 stimmt nicht überein (erwartet {expected_sha}, erhalten {file_sha})", "error")
-            if os.path.exists(dest):
-                os.remove(dest)
-            return False
-        if expected_sha is None:
-            log("Kein Hash angegeben – Sicherheitscheck schlägt fehl.", "error")
-            if os.path.exists(dest):
-                os.remove(dest)
             return False
 
+        with open(part, "rb") as f:
+            if f.read(2) != b"MZ":
+                log("Heruntergeladene Datei ist keine ausführbare Windows-Datei.", "error")
+                return False
+
+        os.replace(part, dest)      # erst nach erfolgreicher Prüfung unter dem Zielnamen sichtbar
         log(f"Download abgeschlossen: {dest} (SHA256 {file_sha})")
         return True
     except Exception as e:
         log(f"Download fehlgeschlagen: {e}", "error")
+        return False
+    finally:
         try:
-            if os.path.exists(dest):
-                os.remove(dest)
+            if os.path.exists(part):
+                os.remove(part)
         except OSError:
             pass
-        return False
 
 
 def _installed_exe_path(current_exe: Optional[str] = None) -> str:
@@ -1006,27 +1403,28 @@ def apply_update(new_exe: str, exit_app: bool = True) -> bool:
     if is_installer:
         log("Installer erkannt – starte geräuschlose Installation...")
         pid = os.getpid()
-        temp_dir = os.environ.get("TEMP", _base_dir)
-        installer_ps1 = os.path.join(temp_dir, "_vpn_installer.ps1")
+        temp_dir = _secure_work_dir()
+        installer_ps1 = os.path.join(temp_dir, f"_vpn_installer_{secrets.token_hex(4)}.ps1")
         installer_log = log_file
         target_exe = _installed_exe_path()
         script = """$ErrorActionPreference = "Continue"
-$logFile = "{log_file}"
+$logFile = {log_file}
+$newExe = {new_exe}
 "$(Get-Date -Format o) Installer-Skript gestartet" | Out-File $logFile -Append -Encoding UTF8
 $appPid = {pid}
 try {{
     "$(Get-Date -Format o) Warte auf PID $appPid ..." | Out-File $logFile -Append -Encoding UTF8
     Wait-Process -Id $appPid -Timeout 30 -ErrorAction SilentlyContinue
 }} catch {{ }}
-"$(Get-Date -Format o) Starte Installer: {new_exe}" | Out-File $logFile -Append -Encoding UTF8
+"$(Get-Date -Format o) Starte Installer: $newExe" | Out-File $logFile -Append -Encoding UTF8
 try {{
-    Start-Process "{new_exe}" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
+    Start-Process -FilePath $newExe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
     "$(Get-Date -Format o) Installer abgeschlossen" | Out-File $logFile -Append -Encoding UTF8
 }} catch {{
     "$(Get-Date -Format o) Installer-Fehler: $_" | Out-File $logFile -Append -Encoding UTF8
 }}
-Remove-Item "{new_exe}" -Force -ErrorAction SilentlyContinue
-$targetExe = "{target_exe}"
+Remove-Item $newExe -Force -ErrorAction SilentlyContinue
+$targetExe = {target_exe}
 Start-Sleep -Seconds 2
 $running = Get-Process -Name "VPN_Connect" -ErrorAction SilentlyContinue
 if (-not $running -and (Test-Path $targetExe)) {{
@@ -1034,14 +1432,15 @@ if (-not $running -and (Test-Path $targetExe)) {{
     Start-Process $targetExe
 }}
 Remove-Item $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
-""".format(pid=pid, new_exe=new_exe, log_file=installer_log, target_exe=target_exe)
+""".format(pid=pid, new_exe=_ps_quote(new_exe), log_file=_ps_quote(installer_log),
+           target_exe=_ps_quote(target_exe))
         try:
-            with open(installer_ps1, "w", encoding="utf-8") as f:
+            with open(installer_ps1, "w", encoding="utf-8-sig") as f:   # BOM: Umlaute in Pfaden
                 f.write(script)
             log(f"Installer-Skript geschrieben: {installer_ps1}")
             ps_exe = _resolve_executable("powershell.exe")
-            subprocess.Popen([ps_exe, "-ExecutionPolicy", "Bypass",
-                              "-File", installer_ps1],
+            subprocess.Popen([ps_exe, "-NoProfile", "-NonInteractive",
+                              "-ExecutionPolicy", "Bypass", "-File", installer_ps1],
                              creationflags=CREATE_NO_WINDOW)
             log("Installer-Wrapper gestartet, Anwendung wird beendet...")
             if exit_app:
@@ -1057,17 +1456,17 @@ Remove-Item $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
     pid = os.getpid()
 
     # Hilfsskript schreiben, das nach Prozessende ersetzt
-    temp_dir = os.environ.get("TEMP", _base_dir)
-    updater_ps1 = os.path.join(temp_dir, "_vpn_updater.ps1")
+    temp_dir = _secure_work_dir()
+    updater_ps1 = os.path.join(temp_dir, f"_vpn_updater_{secrets.token_hex(4)}.ps1")
     updater_log = log_file
 
     script = """$ErrorActionPreference = "Continue"
-$logFile = "{log_file}"
+$logFile = {log_file}
 "$(Get-Date -Format o) Updater-Skript gestartet" | Out-File $logFile -Append -Encoding UTF8
-$current = "{current}"
-$new = "{new}"
-$target = "{target}"
-$backup = "{backup}"
+$current = {current}
+$new = {new}
+$target = {target}
+$backup = {backup}
 $appPid = {pid}
 
 try {{
@@ -1135,18 +1534,19 @@ try {{
     exit 1
 }}
 Remove-Item $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
-""".format(current=current, new=new_exe, target=target, backup=backup,
-           pid=pid, log_file=updater_log)
+""".format(current=_ps_quote(current), new=_ps_quote(new_exe),
+           target=_ps_quote(target), backup=_ps_quote(backup),
+           pid=pid, log_file=_ps_quote(updater_log))
     try:
-        with open(updater_ps1, "w", encoding="utf-8") as f:
+        with open(updater_ps1, "w", encoding="utf-8-sig") as f:   # BOM: Umlaute in Pfaden
             f.write(script)
         log(f"Updater-Skript geschrieben: {updater_ps1}")
 
         ps_exe = _resolve_executable("powershell.exe")
 
         # Start PowerShell Helper im Hintergrund
-        subprocess.Popen([ps_exe, "-ExecutionPolicy", "Bypass",
-                          "-File", updater_ps1],
+        subprocess.Popen([ps_exe, "-NoProfile", "-NonInteractive",
+                          "-ExecutionPolicy", "Bypass", "-File", updater_ps1],
                          creationflags=CREATE_NO_WINDOW)
         log("Updater gestartet, Anwendung wird beendet...")
         if exit_app:
@@ -1186,15 +1586,21 @@ def _cleanup_old_exe():
         except OSError as e:
             log(f"Veraltete Update-Datei konnte nicht gelöscht werden: {e}", "warning")
 
-    # Temporäre Skripte aufräumen
-    temp_dir = os.environ.get("TEMP", _base_dir)
-    for stale_script in ("_vpn_updater.ps1", "_vpn_installer.ps1"):
-        p = os.path.join(temp_dir, stale_script)
-        if os.path.exists(p):
-            try:
-                os.remove(p)
-            except OSError:
-                pass
+    # Temporäre Skripte und abgebrochene Downloads aufräumen
+    for folder in {os.environ.get("TEMP", _base_dir), _secure_work_dir_path()}:
+        if not folder or not os.path.isdir(folder):
+            continue
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for fname in names:
+            if (fname.startswith(("_vpn_updater", "_vpn_installer")) and fname.endswith(".ps1")) \
+                    or (fname.endswith(".part") and folder == _secure_work_dir_path()):
+                try:
+                    os.remove(os.path.join(folder, fname))
+                except OSError:
+                    pass
 
 
 # =============================================================================
@@ -1233,7 +1639,13 @@ def _hex_rgba(hex_color: str, alpha: float) -> str:
     return f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha})"
 
 
+@functools.lru_cache(maxsize=256)
 def _vec_icon(kind: str, color: str = "", size: int = 18) -> QIcon:
+    """Gecachte Vektor-Icons (Zeichnen per QPainter ist teuer und wurde sekündlich wiederholt)."""
+    return _vec_icon_uncached(kind, color, size)
+
+
+def _vec_icon_uncached(kind: str, color: str = "", size: int = 18) -> QIcon:
     """Erstellt gestochen scharfe Vektor-Icons per QPainter (kein Emoji-Fallback)."""
     col = QColor(color or C["fg"])
     px = QPixmap(size * 2, size * 2)
@@ -1718,8 +2130,17 @@ class DotWidget(QWidget):
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(55)
         self._pulse_timer.timeout.connect(self._tick_pulse)
-        if pulsing:
+        if pulsing and self.isVisible():
             self._pulse_timer.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._pulsing and not self._pulse_timer.isActive():
+            self._pulse_timer.start()
+
+    def hideEvent(self, event):
+        self._pulse_timer.stop()          # kein Dauer-Repaint im Tray / bei anderer Seite
+        super().hideEvent(event)
 
     def _tick_pulse(self):
         self._phase = (self._phase + 0.14) % (2.0 * 3.14159265)
@@ -1729,7 +2150,7 @@ class DotWidget(QWidget):
         if self._pulsing == enabled:
             return
         self._pulsing = enabled
-        if enabled:
+        if enabled and self.isVisible():
             self._pulse_timer.start()
         else:
             self._pulse_timer.stop()
@@ -2125,7 +2546,7 @@ class VPNApp(QMainWindow):
             ("Einstellungen", "settings"),
         ]
         for idx, (label, icon_kind) in enumerate(nav_specs):
-            btn = QPushButton(f"  {label}")
+            btn = QPushButton("  " + label.replace("&", "&&"))
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setIconSize(QSize(17, 17))
@@ -2201,7 +2622,8 @@ class VPNApp(QMainWindow):
         #  HAUPTBEREICH (Stacked Pages)
         # ═══════════════════════════════════════════════════════════════════
         self.nav_stack = QStackedWidget()
-        self.nav_stack.setStyleSheet(f"background-color: {C['bg']};")
+        self.nav_stack.setObjectName("navStack")
+        self.nav_stack.setStyleSheet(f"QWidget#navStack {{ background-color: {C['bg']}; }}")
         shell_layout.addWidget(self.nav_stack, 1)
 
         # ───────────────────────────────────────────────────────────────────
@@ -2211,7 +2633,8 @@ class VPNApp(QMainWindow):
         dash_scroll.setWidgetResizable(True)
         dash_scroll.setFrameShape(QFrame.Shape.NoFrame)
         dash_page = QWidget()
-        dash_page.setStyleSheet(f"background-color: {C['bg']};")
+        dash_page.setObjectName("dashPage")
+        dash_page.setStyleSheet(f"QWidget#dashPage {{ background-color: {C['bg']}; }}")
         dash_scroll.setWidget(dash_page)
 
         dash_layout = QVBoxLayout(dash_page)
@@ -2239,7 +2662,8 @@ class VPNApp(QMainWindow):
 
         self.home_modules_container = QWidget()
         self.home_modules_container.setObjectName("homeModulesContainer")
-        self.home_modules_container.setStyleSheet("background: transparent; border: none;")
+        self.home_modules_container.setStyleSheet(
+            "QWidget#homeModulesContainer { background: transparent; border: none; }")
         self.home_modules_layout = QVBoxLayout(self.home_modules_container)
         self.home_modules_layout.setContentsMargins(0, 0, 0, 0)
         self.home_modules_layout.setSpacing(14)
@@ -2539,7 +2963,8 @@ class VPNApp(QMainWindow):
         #  SEITE 1: AKTIVITÄT & LOGS
         # ───────────────────────────────────────────────────────────────────
         act_page = QWidget()
-        act_page.setStyleSheet(f"background-color: {C['bg']};")
+        act_page.setObjectName("actPage")
+        act_page.setStyleSheet(f"QWidget#actPage {{ background-color: {C['bg']}; }}")
         act_layout = QVBoxLayout(act_page)
         act_layout.setContentsMargins(22, 18, 22, 22)
         act_layout.setSpacing(14)
@@ -2642,7 +3067,8 @@ class VPNApp(QMainWindow):
         # ───────────────────────────────────────────────────────────────────
         settings_page = QWidget()
         settings_page.setObjectName("settingsScroll")
-        settings_page.setStyleSheet(f"background-color: {C['bg']};")
+        settings_page.setObjectName("settingsPage")
+        settings_page.setStyleSheet(f"QWidget#settingsPage {{ background-color: {C['bg']}; }}")
         set_outer = QVBoxLayout(settings_page)
         set_outer.setContentsMargins(22, 18, 22, 18)
         set_outer.setSpacing(14)
@@ -2691,7 +3117,7 @@ class VPNApp(QMainWindow):
             ("Design & Updates", "palette"),
         ]
         for s_idx, (s_lbl, s_ico) in enumerate(settings_tabs):
-            sbtn = QPushButton(f" {s_lbl}")
+            sbtn = QPushButton(" " + s_lbl.replace("&", "&&"))
             sbtn.setCheckable(True)
             sbtn.setCursor(Qt.CursorShape.PointingHandCursor)
             sbtn.setIconSize(QSize(15, 15))
@@ -2708,7 +3134,8 @@ class VPNApp(QMainWindow):
             sa.setWidgetResizable(True)
             sa.setFrameShape(QFrame.Shape.NoFrame)
             w = QWidget()
-            w.setStyleSheet(f"background-color: {C['bg']};")
+            w.setObjectName("settingsBody")
+            w.setStyleSheet(f"QWidget#settingsBody {{ background-color: {C['bg']}; }}")
             sa.setWidget(w)
             vl = QVBoxLayout(w)
             vl.setContentsMargins(0, 4, 4, 12)
@@ -3215,7 +3642,7 @@ class VPNApp(QMainWindow):
         dlg = QDialog(self)
         dlg.setWindowTitle("Startseite anpassen")
         dlg.setMinimumWidth(440)
-        dlg.setStyleSheet(f"background-color: {C['card']}; color: {C['fg']};")
+        dlg.setStyleSheet(f"QDialog {{ background-color: {C['card']}; }}")
 
         layout = QVBoxLayout(dlg)
         layout.setContentsMargins(18, 18, 18, 18)
@@ -3332,8 +3759,9 @@ class VPNApp(QMainWindow):
     @staticmethod
     def _hline() -> QFrame:
         line = QFrame()
-        line.setFrameShape(QFrame.Shape.HLine)
-        line.setStyleSheet(f"background-color: {C['border']}; border: none; height: 1px; margin: 4px 0;")
+        line.setFrameShape(QFrame.Shape.NoFrame)
+        line.setFixedHeight(1)
+        line.setStyleSheet(f"background-color: {C['border']}; border: none;")
         return line
 
     def _on_color_selected(self, hex_code: str, btn: QPushButton):
@@ -3502,7 +3930,12 @@ class VPNApp(QMainWindow):
         self.config_listbox.clear()
         self.tray_connect_menu.clear()
         if not self.configs:
-            self.config_listbox.addItem("  Keine Konfigurationen gefunden")
+            empty_item = QListWidgetItem(
+                "  Keine WireGuard-Profile gefunden – lege eine .conf-Datei neben die App "
+                "oder importiere sie in WireGuard.")
+            empty_item.setFlags(Qt.ItemFlag.NoItemFlags)
+            empty_item.setForeground(QColor(C["dim"]))
+            self.config_listbox.addItem(empty_item)
             self.btn_connect.setEnabled(False)
             if hasattr(self, "vpn_count_badge"):
                 self.vpn_count_badge.setText("0 Profile")
@@ -3623,8 +4056,9 @@ class VPNApp(QMainWindow):
             self.update_progress_bar.show()
 
         def work():
-            temp_dir = os.environ.get("TEMP", _base_dir)
-            original_name = info.get("name", f"VPN_Connect_update_{os.getpid()}.exe")
+            temp_dir = _secure_work_dir()
+            original_name = _safe_asset_name(
+                info.get("name", ""), fallback=f"VPN_Connect_update_{os.getpid()}.exe")
             dest = os.path.join(temp_dir, original_name)
             expected_sha = info.get("sha")
             expected_size = info.get("size", 0)
@@ -3887,18 +4321,21 @@ class VPNApp(QMainWindow):
     # ── Browser ────────────────────────────────────────────────────────────
 
     def _on_open_browser(self):
+        if not _is_valid_host(TARGET_IP):
+            log("Web-UI nicht geöffnet: Ziel-IP/Hostname fehlt oder ist ungültig.", "error")
+            return
         url = f"http://{TARGET_IP}:{TARGET_PORT}"
         log(f"Oeffne {url}...")
 
         try:
-            subprocess.Popen(["rundll32", "url.dll,FileProtocolHandler", url])
+            subprocess.Popen([_resolve_executable("rundll32"), "url.dll,FileProtocolHandler", url])
             log("Browser geöffnet (rundll32).")
             return
         except Exception as e:
             log(f"rundll32 fehlgeschlagen: {e}", "warning")
 
         try:
-            subprocess.Popen(["explorer", url])
+            subprocess.Popen([_resolve_executable("explorer"), url])
             log("Browser geöffnet (explorer).")
             return
         except Exception as e:
@@ -3914,6 +4351,7 @@ class VPNApp(QMainWindow):
     # ── Settings / Credentials ─────────────────────────────────────────────
 
     _CRED_FILE = os.path.join(_base_dir, "vpn_settings.json")
+    _last_settings_payload: Optional[str] = None
 
     def _read_settings_file(self) -> dict:
         """Settings-Datei lesen. Gibt {} zurück bei Fehler oder fehlender Datei."""
@@ -3927,12 +4365,18 @@ class VPNApp(QMainWindow):
         return {}
 
     def _write_settings_file(self, data: dict) -> None:
-        """Settings-Datei atomar schreiben."""
+        """Settings-Datei atomar schreiben (nur wenn sich etwas geändert hat;
+        Zugriff auf SYSTEM + Administratoren beschränkt)."""
+        payload = json.dumps(data, indent=2)
+        if payload == self._last_settings_payload:
+            return
         tmp = self._CRED_FILE + ".tmp"
         with _settings_lock:
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+                f.write(payload)
+            _restrict_file_acl(tmp)          # ACL der Temp-Datei geht beim Ersetzen auf das Ziel über
             os.replace(tmp, self._CRED_FILE)
+            self._last_settings_payload = payload
 
     def _save_settings(self):
         """Alle Einstellungen atomar in eine Datei speichern."""
@@ -3972,7 +4416,6 @@ class VPNApp(QMainWindow):
                 "v": 2,
                 "user": stored_user,
                 "pw_enc": enc_pw,
-                "pw_b64": base64.b64encode(stored_pw.encode("utf-8")).decode("ascii") if stored_pw else "",
                 "remember_upsnap_credentials": save_upsnap_credentials,
                 "accent_color": self.accent_color_pref,
                 "home_module_order": self._home_module_order,
@@ -3982,7 +4425,6 @@ class VPNApp(QMainWindow):
                 "auto_connect": self.chk_auto_connect.isChecked(),
                 "favorites": self._favorites,
                 "rdp_users": self._rdp_users,
-                "rdp_passwords": rdp_pw_fallback,          # Nur Fallback (wenn DPAPI fehlschlägt)
                 "rdp_passwords_enc": rdp_pw_enc,
                 "target_ip": self.entry_target_ip.text().strip(),
                 "target_port": port_val,
@@ -4000,6 +4442,9 @@ class VPNApp(QMainWindow):
                 "bw_threshold_mb": self._bw_threshold_mb,
                 "http_check_url": self._http_check_url,
             })
+            # Altlasten entfernen: Klartext-/Base64-Passwörter werden nie mehr gespeichert
+            for legacy_key in ("pw_b64", "pw", "rdp_passwords"):
+                data.pop(legacy_key, None)
             self._write_settings_file(data)
         except OSError:
             pass
@@ -4046,6 +4491,8 @@ class VPNApp(QMainWindow):
                 if not pw_plain and d.get("pw"):
                     pw_plain = d["pw"]
                     QTimer.singleShot(500, self._save_settings)  # Migriert auf DPAPI
+                if d.get("pw_b64") or d.get("rdp_passwords"):
+                    QTimer.singleShot(500, self._save_settings)  # entfernt Base64-Altlasten
                 self.entry_pass.setText(pw_plain)
 
                 # Letzte Config
@@ -4097,7 +4544,8 @@ class VPNApp(QMainWindow):
                 if saved_ip:
                     self.entry_target_ip.setText(saved_ip)
                 self.entry_target_port.setText(str(saved_port))
-                self._apply_server_settings(save=False)
+                if saved_ip:
+                    self._apply_server_settings(save=False)
 
                 # RDP Auflösung
                 saved_res = d.get("rdp_resolution", None)
@@ -4379,7 +4827,7 @@ class VPNApp(QMainWindow):
         dlg = QDialog(self)
         dlg.setWindowTitle("UpSnap anmelden")
         dlg.setMinimumWidth(420)
-        dlg.setStyleSheet(f"background-color: {C['card']}; color: {C['fg']};")
+        dlg.setStyleSheet(f"QDialog {{ background-color: {C['card']}; }}")
 
         layout = QVBoxLayout(dlg)
         layout.setContentsMargins(18, 18, 18, 18)
@@ -4719,7 +5167,7 @@ class VPNApp(QMainWindow):
                     self._on_wake(x, n, bl, sl))
                 row_layout.addWidget(b1)
 
-                b2 = QPushButton("Wecken & RDP")
+                b2 = QPushButton("Wecken && RDP")
                 b2.setCursor(Qt.CursorShape.PointingHandCursor)
                 b2.setStyleSheet(_accent_btn_qss)
                 b2.clicked.connect(
@@ -4845,7 +5293,7 @@ class VPNApp(QMainWindow):
         )
 
     def _build_mstsc_args(self, ip: str) -> List[str]:
-        args = ["mstsc.exe", f"/v:{ip}"]
+        args = [_resolve_executable("mstsc.exe"), f"/v:{ip}"]
         if hasattr(self, 'chk_rdp_fullscreen') and self.chk_rdp_fullscreen.isChecked():
             args.append("/f")
         else:
@@ -4904,16 +5352,28 @@ class VPNApp(QMainWindow):
             self._set_device_status(status_lbl, "RDP starten...", C["cyan"])
         creds_added = False
         try:
-            # Credentials via cmdkey hinterlegen (ermöglicht automatisches Login)
+            # Eingaben prüfen: Ziel kommt aus der UpSnap-API (Fremddaten) und landet in
+            # mstsc-Argumenten und der .rdp-Datei → keine Zeilenumbrüche/Sonderfälle zulassen.
+            if not _is_valid_rdp_target(ip):
+                raise ValueError(f"ungültiges RDP-Ziel '{ip}'")
+            if username and re.search(r"[\x00-\x1f]", username):
+                raise ValueError("ungültiger Benutzername")
+
+            # Credentials im Windows-Tresor hinterlegen (ermöglicht automatisches Login).
+            # Bevorzugt per API – so steht das Passwort nicht in der Prozess-Kommandozeile.
             if username and password:
-                try:
-                    _run_silent(
-                        ["cmdkey", f"/add:{ip}", f"/user:{username}", f"/pass:{password}"],
-                        capture_output=True, timeout=10)
+                if _cred_write(ip, username, password):
                     log(f"RDP: Credentials für {ip} hinterlegt.")
                     creds_added = True
-                except Exception as e:
-                    log(f"cmdkey Fehler: {e}", "warning")
+                else:
+                    try:
+                        _run_silent(
+                            ["cmdkey", f"/add:{ip}", f"/user:{username}", f"/pass:{password}"],
+                            capture_output=True, timeout=10)
+                        log(f"RDP: Credentials für {ip} hinterlegt (cmdkey).")
+                        creds_added = True
+                    except Exception as e:
+                        log(f"cmdkey Fehler: {e}", "warning")
 
             rdp_path = None
             # Flags: DETACHED_PROCESS entkoppelt mstsc komplett vom Hauptprozess,
@@ -4924,10 +5384,10 @@ class VPNApp(QMainWindow):
 
             if self._rdp_redirections_requested():
                 rdp_path = os.path.join(
-                    os.environ.get("TEMP", _base_dir),
+                    _secure_work_dir(),
                     f"_vpn_{_safe_rdp_filename(name)}.rdp")
                 self._write_rdp_file(rdp_path, ip, username, password)
-                subprocess.Popen(["mstsc.exe", rdp_path],
+                subprocess.Popen([_resolve_executable("mstsc.exe"), rdp_path],
                                  creationflags=_rdp_flags, close_fds=True)
                 log(f"RDP gestartet: {rdp_path}")
             else:
@@ -4950,21 +5410,13 @@ class VPNApp(QMainWindow):
                 # cmdkey-Eintrag nach 10s wieder entfernen
                 if creds_added:
                     time.sleep(2)
-                    try:
-                        _run_silent(["cmdkey", f"/delete:{ip}"],
-                                    capture_output=True, timeout=10)
-                        log(f"RDP: Credentials für {ip} entfernt.")
-                    except Exception:
-                        pass
+                    _cred_remove(ip)
+                    log(f"RDP: Credentials für {ip} entfernt.")
             threading.Thread(target=_del, daemon=True).start()
         except Exception as e:
             log(f"RDP Fehler: {e}", "error")
             if creds_added:
-                try:
-                    _run_silent(["cmdkey", f"/delete:{ip}"],
-                                capture_output=True, timeout=10)
-                except Exception:
-                    pass
+                _cred_remove(ip)
         finally:
             if btn_refs:
                 QTimer.singleShot(3000, lambda: self.sig.btns_state_signal.emit(btn_refs, True))
@@ -5033,12 +5485,21 @@ class VPNApp(QMainWindow):
     # ── Duration Timer ──────────────────────────────────────────────────────
 
     def _update_duration(self):
-        if self._connect_time > 0:
-            elapsed = int(time.time() - self._connect_time)
-            h, m, s = elapsed // 3600, (elapsed % 3600) // 60, elapsed % 60
-            self.duration_label.setText(f"{h:02d}:{m:02d}:{s:02d}")
-            self.duration_label.setStyleSheet(f"color: {C['green']};")
-            self._refresh_home_dashboard()
+        if self._connect_time <= 0:
+            return
+        if not self.isVisible() or self.isMinimized():
+            return                          # im Tray: keine UI-Arbeit
+        elapsed = int(time.time() - self._connect_time)
+        h, m, s = elapsed // 3600, (elapsed % 3600) // 60, elapsed % 60
+        txt = f"{h:02d}:{m:02d}:{s:02d}"
+        if self.duration_label.text() != txt:
+            self.duration_label.setText(txt)
+        green_css = f"color: {C['green']};"
+        if self.duration_label.styleSheet() != green_css:
+            self.duration_label.setStyleSheet(green_css)
+        if self.vpn_connected and hasattr(self, "sidebar_duration_lbl") \
+                and self.sidebar_duration_lbl.text() != txt:
+            self.sidebar_duration_lbl.setText(txt)
 
     # ── Ping ──────────────────────────────────────────────────────────────
 
@@ -5081,11 +5542,11 @@ class VPNApp(QMainWindow):
                         pass
 
                 # HTTP-Check
-                if self._http_check_url:
+                if self._http_check_url and _is_http_url(self._http_check_url):
                     try:
                         req = request.Request(self._http_check_url, method="GET",
                                               headers={"User-Agent": "VPN-Connect-HTTPCheck"})
-                        with request.urlopen(req, timeout=3) as resp:
+                        with request.urlopen(req, timeout=3, context=_SSL_CTX) as resp:
                             if resp.status != 200:
                                 log(f"HTTP-Check {self._http_check_url} -> {resp.status}", "warning")
                     except Exception as e:
@@ -5273,7 +5734,8 @@ class VPNApp(QMainWindow):
                     z.write(log_file, arcname="vpn_debug.log")
                 # Settings anonymisieren
                 data = self._read_settings_file()
-                for k in ("pw_enc", "pw_b64", "pw", "rdp_passwords", "rdp_passwords_enc"):
+                for k in ("pw_enc", "pw_b64", "pw", "rdp_passwords", "rdp_passwords_enc",
+                          "user", "rdp_users", "target_ip", "http_check_url", "favorites"):
                     if k in data:
                         data[k] = "***"
                 z.writestr("vpn_settings_sanitized.json", json.dumps(data, indent=2))
@@ -5431,7 +5893,7 @@ class VPNApp(QMainWindow):
 
         dlg = QDialog(self)
         dlg.setWindowTitle(f"RDP – {device_name}")
-        dlg.setStyleSheet(f"background-color: {C['card']}; color: {C['fg']};")
+        dlg.setStyleSheet(f"QDialog {{ background-color: {C['card']}; }}")
         layout = QFormLayout(dlg)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
